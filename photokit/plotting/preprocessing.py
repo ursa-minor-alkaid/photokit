@@ -1,0 +1,126 @@
+# -*- coding: utf-8 -*-
+"""第一段预处理结果绘图。
+
+绘图拆成两步：
+
+    build_preprocessing_figure  只构造 Figure，不落盘
+    plot_preprocessing_figure   构造并保存为文件
+
+GUI 可以直接取 Figure 嵌入画布，命令行仍走保存流程。
+
+样式统一固定在本模块的常量里，不通过函数参数暴露：绘图外观不属于
+分析结果，开放调节只会增加使用者需要理解的概念。要换风格改这里。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Sequence
+
+import matplotlib.pyplot as plt
+from matplotlib.figure import Figure
+
+from photokit.plotting.style import hide_top_right_spines, save_figure
+from photokit.processing.preprocessing import PreprocessedTrace
+from photokit.utils.formatting import format_minutes
+
+# ---- 统一样式（不开放调节）------------------------------------------------
+FIGURE_SIZE = (12.0, 8.0)
+SUBPLOT_MARGINS = {
+    "left": 0.08,
+    "right": 0.98,
+    "top": 0.94,
+    "bottom": 0.08,
+    "hspace": 0.30,
+}
+GCAMP_COLOR = (0.0, 0.75, 0.20)
+GCAMP_WIDTH = 1.0
+ISOSBESTIC_COLOR = (0.0, 0.15, 0.85)
+ISOSBESTIC_WIDTH = 0.5
+FITTED_ISOS_COLOR = (0.0, 0.70, 0.75)
+FITTED_ISOS_WIDTH = 1.0
+DFF_COLOR = (0.10, 0.65, 0.25)
+DFF_WIDTH = 1.5
+ZERO_LINE_WIDTH = 0.8
+LEGEND_LOCATION = "best"
+# ---------------------------------------------------------------------------
+
+
+def build_preprocessing_figure(
+    filename: str,
+    trace: PreprocessedTrace,
+    total_minutes: float,
+) -> Figure:
+    """构造单只动物的原始信号与 dF/F 双联图。
+
+    Args:
+        filename: 原始 PPD 文件名，用于标题。
+        trace: 预处理结果。
+        total_minutes: 分析时长，用于设置横轴范围。
+
+    Returns:
+        未保存的 Matplotlib Figure，由调用方负责保存或关闭。
+    """
+    time_seconds = trace.time_seconds
+    # 上图画原始电压与对照拟合，下图只展示最终 dF/F，避免混淆处理阶段。
+    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=FIGURE_SIZE, dpi=100)
+    fig.subplots_adjust(**SUBPLOT_MARGINS)
+
+    ax1.plot(
+        time_seconds,
+        trace.gcamp,
+        color=GCAMP_COLOR,
+        linewidth=GCAMP_WIDTH,
+        label="GCaMP (470)",
+    )
+    ax1.plot(
+        time_seconds,
+        trace.isosbestic,
+        color=ISOSBESTIC_COLOR,
+        linewidth=ISOSBESTIC_WIDTH,
+        label="Isosbestic (415)",
+    )
+    ax1.plot(
+        time_seconds,
+        trace.fitted_isos,
+        color=FITTED_ISOS_COLOR,
+        linewidth=FITTED_ISOS_WIDTH,
+        label="Fitted Isos",
+    )
+    ax1.set_title(f"{filename} - Raw Signals", fontsize=11, fontweight="bold")
+    ax1.set_ylabel("Voltage (V)")
+    ax1.set_xlim(0, total_minutes * 60.0)
+    ax1.legend(loc=LEGEND_LOCATION)
+    hide_top_right_spines(ax1)
+
+    ax2.plot(time_seconds, trace.dff, color=DFF_COLOR, linewidth=DFF_WIDTH)
+    ax2.axhline(0.0, color="k", linestyle=":", linewidth=ZERO_LINE_WIDTH)
+    ax2.set_title(
+        f"dF/F (%) - Total {format_minutes(total_minutes)} min",
+        fontsize=11,
+        fontweight="bold",
+    )
+    ax2.set_xlabel("Time (s)")
+    ax2.set_ylabel("dF/F (%)")
+    ax2.set_xlim(0, total_minutes * 60.0)
+    hide_top_right_spines(ax2)
+    return fig
+
+
+def plot_preprocessing_figure(
+    filename: str,
+    trace: PreprocessedTrace,
+    total_minutes: float,
+    figure_dir: str | Path,
+    formats: Sequence[str],
+) -> list[Path]:
+    """绘制并保存单只动物的预处理图。
+
+    Returns:
+        实际生成的图片路径列表。
+    """
+    fig = build_preprocessing_figure(filename, trace, total_minutes)
+    base = Path(figure_dir) / f"{Path(filename).stem}_Preprocess"
+    saved = save_figure(fig, base, formats)
+    plt.close(fig)
+    return saved

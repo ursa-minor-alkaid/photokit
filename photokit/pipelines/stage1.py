@@ -1,0 +1,253 @@
+# -*- coding: utf-8 -*-
+"""第一段处理管线：PPD 批量预处理、绘图与 MAT 保存。
+
+管线只编排流程，具体计算、IO 和绘图分别委托给 processing、io 和
+plotting 层。通过 `reporter` 与 `cancel_event` 两个可选参数接入外部
+界面：命令行使用默认的 ConsoleReporter，GUI 传入自己的实现即可。
+
+所有影响结果的参数都是显式的关键字参数，默认值来自
+`photokit.config.defaults`。
+"""
+
+from __future__ import annotations
+
+import threading
+from pathlib import Path
+from typing import Sequence
+
+from photokit.config.constants import (
+    MAT_NAME_TEMPLATE,
+    MAT_SUFFIX,
+    PREPROCESSING_FIGURE_DIR,
+)
+from photokit.config.defaults import (
+    DEFAULT_COMBINE_EVERY_N,
+    DEFAULT_FIT_METHOD,
+    DEFAULT_SAVE_PARAMS,
+    DEFAULT_SMOOTH_SPAN,
+    DEFAULT_TOTAL_MINUTES,
+    FIT_METHOD_CHOICES,
+)
+from photokit.io.mat import save_session_mat
+from photokit.io.ppd import read_ppd
+from photokit.models import SessionSignals, Stage1Result
+from photokit.plotting.preprocessing import plot_preprocessing_figure
+from photokit.plotting.style import apply_style
+from photokit.processing.preprocessing import preprocess_traces
+from photokit.ui.dialogs import ask_directory
+from photokit.ui.reporting import ConsoleReporter, ProgressReporter
+from photokit.utils.files import collect_ppd_files, normalize_figure_formats
+from photokit.utils.formatting import format_minutes
+
+
+def default_mat_name(total_minutes: float) -> str:
+    """按分析时长生成默认 MAT 文件名。
+
+    Args:
+        total_minutes: 分析时长，单位分钟。
+
+    Returns:
+        形如 ``BatchAnalysis_15min_Data.mat`` 的文件名。
+    """
+    return MAT_NAME_TEMPLATE.format(minutes=format_minutes(total_minutes))
+
+
+def resolve_output_mat(
+    input_dir: str | Path,
+    output_mat: str | Path | None,
+    total_minutes: float,
+) -> Path:
+    """确定 MAT 输出路径。
+
+    未指定时按动态名规则放在输入目录；指定相对路径时同样以输入目录
+    为基准；缺少 ``.mat`` 后缀时自动补上。
+
+    Args:
+        input_dir: 输入数据目录。
+        output_mat: 用户指定的输出路径，None 表示自动命名。
+        total_minutes: 分析时长，用于自动命名。
+
+    Returns:
+        绝对或相对于输入目录的 MAT 路径。
+    """
+    base = Path(input_dir)
+    if output_mat is None or str(output_mat).strip() == "":
+        return base / default_mat_name(total_minutes)
+
+    path = Path(str(output_mat).strip()).expanduser()
+    if not path.is_absolute():
+        path = base / path
+    if path.suffix.lower() != MAT_SUFFIX:
+        path = path.with_name(path.name + MAT_SUFFIX)
+    return path
+
+
+def run_stage1(
+    *,
+    input_dir: str | Path | None = None,
+    total_minutes: float = DEFAULT_TOTAL_MINUTES,
+    combine_every_n: int = DEFAULT_COMBINE_EVERY_N,
+    smooth_span: int = DEFAULT_SMOOTH_SPAN,
+    fit_method: str = DEFAULT_FIT_METHOD,
+    figure_formats: Sequence[str] | None = None,
+    output_mat: str | Path | None = None,
+    save_params: bool = DEFAULT_SAVE_PARAMS,
+    reporter: ProgressReporter | None = None,
+    cancel_event: threading.Event | None = None,
+) -> Stage1Result:
+    """执行第一段处理。
+
+    Args:
+        input_dir: 含 .ppd 文件的目录；None 时弹出选择窗口。
+        total_minutes: 分析时长（分钟），只截取录制开头这么长。
+        combine_every_n: 降采样因子，每 n 个样本取均值。
+        smooth_span: dF/F 滑动平均点数，0 表示不平滑。
+        fit_method: 对照通道拟合方法，"ols" 或 "irls"。
+        figure_formats: 图片格式列表（png / eps），None 表示 png。
+        output_mat: MAT 输出路径；None 表示在输入目录按动态名生成。
+        save_params: 是否把本次运行参数写入 MAT 的 params 字段。
+        reporter: 进度汇报实现，None 时输出到终端。
+        cancel_event: 取消信号；置位后在下一个文件前停止。
+
+    Returns:
+        含输出路径、图片列表、内存数据与错误列表的字典；用户取消时
+        只含 {"cancelled": True}。
+
+    Raises:
+        NotADirectoryError: 输入目录不存在。
+        ValueError: 参数越界或拟合方法未知。
+        FileNotFoundError: 目录内没有 .ppd 文件。
+    """
+    reporter = reporter or ConsoleReporter()
+
+    if input_dir is None:
+        selected = ask_directory(Path.cwd())
+        if selected is None:
+            reporter.info("已取消。")
+            return {"cancelled": True}
+        input_dir = selected
+
+    input_path = Path(input_dir)
+    if not input_path.is_dir():
+        raise NotADirectoryError(f"找不到文件夹：{input_path}")
+
+    total_minutes = float(total_minutes)
+    combine_every_n = int(combine_every_n)
+    smooth_span = int(smooth_span)
+    fit_method = str(fit_method)
+    if total_minutes <= 0:
+        raise ValueError("分析时长必须大于 0 分钟")
+    if combine_every_n < 1:
+        raise ValueError("降采样因子必须 >= 1")
+    if smooth_span < 0:
+        raise ValueError("平滑参数不能为负数")
+    if fit_method not in FIT_METHOD_CHOICES:
+        raise ValueError(f"未知的拟合方法：{fit_method}")
+
+    formats = normalize_figure_formats(figure_formats)
+
+    apply_style()
+    figure_dir = input_path / PREPROCESSING_FIGURE_DIR
+    figure_dir.mkdir(exist_ok=True)
+
+    files = collect_ppd_files(input_path)
+    if not files:
+        raise FileNotFoundError(f"未找到 .ppd 文件：{input_path}")
+
+    mat_path = resolve_output_mat(input_path, output_mat, total_minutes)
+    mat_path.parent.mkdir(parents=True, exist_ok=True)
+
+    signals: SessionSignals = {
+        "analyzed_files": [],
+        "dff": [],
+        "time_axis": [],
+        "gcamp": [],
+        "isosbestic": [],
+        "fitted_isos": [],
+    }
+    # 每次运行的有效参数随结果落盘，作为复现记录
+    if save_params:
+        signals["params"] = {
+            "total_minutes": total_minutes,
+            "combine_every_n": combine_every_n,
+            "smooth_span": smooth_span,
+            "fit_method": fit_method,
+            "figure_formats": ",".join(formats),
+            "input_dir": str(input_path),
+            "output_mat": str(mat_path),
+            "save_params": True,
+        }
+
+    total = len(files)
+    reporter.info(f"开始处理：{total} 个 PPD 文件")
+    reporter.info(
+        f"参数：{format_minutes(total_minutes)} min，"
+        f"降采样 {combine_every_n}，平滑 {smooth_span}，"
+        f"图片 {', '.join(formats)}"
+    )
+    reporter.info(f"对照拟合方法：{fit_method}")
+    errors: list[str] = []
+    saved_figures: list[Path] = []
+    cancelled = False
+
+    for index, path in enumerate(files, start=1):
+        # 取消检查放在文件边界：当前录制仍完整处理并保留结果。
+        if cancel_event is not None and cancel_event.is_set():
+            cancelled = True
+            break
+        filename = path.name
+        reporter.progress(index, total, f"处理中 ({index}/{total}): {filename}")
+        try:
+            ppd = read_ppd(path)
+            trace = preprocess_traces(
+                ppd["time"],
+                ppd["analog_1"],
+                ppd["analog_2"],
+                ppd["sampling_rate"],
+                total_minutes=total_minutes,
+                combine_every_n=combine_every_n,
+                smooth_span=smooth_span,
+                fit_method=fit_method,
+            )
+
+            signals["analyzed_files"].append(filename)
+            signals["dff"].append(trace.dff)
+            signals["time_axis"].append(trace.time_seconds)
+            signals["gcamp"].append(trace.gcamp)
+            signals["isosbestic"].append(trace.isosbestic)
+            signals["fitted_isos"].append(trace.fitted_isos)
+
+            saved_figures.extend(
+                plot_preprocessing_figure(
+                    filename=filename,
+                    trace=trace,
+                    total_minutes=total_minutes,
+                    figure_dir=figure_dir,
+                    formats=formats,
+                )
+            )
+        except Exception as exc:
+            # 单个文件失败不影响其余录制；错误随返回值提供给调用方汇总。
+            message = f"Error processing {filename}: {exc}"
+            reporter.error(message)
+            errors.append(message)
+
+    # 即使取消或部分失败，也写出已成功处理的信号，供第二段继续使用。
+    save_session_mat(mat_path, signals)
+    reporter.info("处理完成！")
+    reporter.info(f"图片已保存至: {figure_dir}")
+    reporter.info(f"数据已保存至: {mat_path}")
+    if errors:
+        reporter.info(f"有 {len(errors)} 个文件处理失败，详见上方错误信息。")
+    if cancelled:
+        reporter.info("已取消，已保存处理完成的部分。")
+
+    return {
+        "cancelled": cancelled,
+        "input_dir": input_path,
+        "figure_dir": figure_dir,
+        "mat_file": mat_path,
+        "figures": saved_figures,
+        "data": signals,
+        "errors": errors,
+    }

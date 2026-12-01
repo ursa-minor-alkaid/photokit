@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "photokit"
+version = "3.0.0"
+description = "光纤光度法钙信号预处理与分段 AUC 分析"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+    "scipy>=1.10",
+    "matplotlib>=3.7",
+    "openpyxl>=3.1",
+]
+
+[project.optional-dependencies]
+gui = ["PySide6-Essentials>=6.6,<6.12"]
+
+[project.scripts]
+photokit = "photokit.__main__:main"
+photokit-gui = "photokit.gui.app:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["photokit*"]
+
+[tool.setuptools.package-data]
+"photokit.gui" = ["assets/*.png", "assets/*.ico"]
