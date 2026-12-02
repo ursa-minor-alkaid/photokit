@@ -4,7 +4,6 @@ __pycache__/
 *$py.class
 *.so
 *.pyd
-build/
 dist/
 *.egg-info/
 .eggs/
@@ -36,6 +35,13 @@ examples/work/
 !examples/data/Figures_AUC_Analysis/**
 !examples/data/BatchAnalysis_*.mat
 !examples/data/AUC_Results*.xlsx
+
+# ---- 打包产物（build/build.ps1 生成；打包脚本本身要进版本库）----
+build/.venv/
+build/work*/
+build/dist*/
+photokit-gui/
+*.exe
 
 # ---- 编辑器与系统 ----
 .vscode/
