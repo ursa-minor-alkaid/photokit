@@ -3,6 +3,7 @@
 
 from photokit.numerics.signals import (
     butter_lowpass,
+    count_local_maxima_above,
     default_color_cycle,
     downsample_mean,
     median_filter_truncated,
@@ -16,6 +17,7 @@ from photokit.numerics.robust import irls_line
 
 __all__ = [
     "butter_lowpass",
+    "count_local_maxima_above",
     "default_color_cycle",
     "downsample_mean",
     "irls_line",

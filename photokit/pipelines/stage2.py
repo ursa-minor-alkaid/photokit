@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
-"""第二段分析管线：读取 MAT，计算分段 AUC，输出 Excel 与图片。
+"""第二段分析管线：读取 MAT，计算分段指标，输出 Excel 与图片。
 
-与第一段相同，界面交互通过 `reporter` 与 `cancel_event` 注入，核心
-逻辑不依赖 print 或 tkinter。
+指标包括 AUC、均值、峰值，以及在给出阈值时统计的峰数量。与第一段
+相同，界面交互通过 `reporter` 与 `cancel_event` 注入，核心逻辑不依赖
+print 或 tkinter。
 
 分段完全由调用方给出（GUI 分段编辑器 / CLI --segment），段名直接
 成为 Excel 列头，两者始终一致。
@@ -10,27 +11,44 @@
 
 from __future__ import annotations
 
+import json
 import threading
 from pathlib import Path
-from typing import Sequence
+from typing import Mapping, Sequence
 
 import numpy as np
 
 from photokit.config.constants import (
     AUC_FIGURE_DIR,
     DEFAULT_EXCEL_NAME,
+    EXCEL_SHEET_TITLE,
     EXCEL_SUFFIX,
-    SUMMARY_FIGURE_BASENAME,
+    MEAN_SHEET_TITLE,
+    PEAK_COUNT_SHEET_TITLE,
+    PEAK_SHEET_TITLE,
 )
-from photokit.config.defaults import DEFAULT_SAVE_SUMMARY, DEFAULT_SEGMENTS
-from photokit.io.excel import validate_segment_names, write_auc_excel
+from photokit.config.defaults import (
+    DEFAULT_ANNOTATE_METRICS,
+    DEFAULT_SEGMENT_FILL_COLORS,
+    DEFAULT_SEGMENTS,
+    DEFAULT_SHOW_MEAN,
+    DEFAULT_SHOW_PEAK,
+    DEFAULT_STAGE2_CURVE_COLORS,
+    DEFAULT_STAGE2_METRIC_COLORS,
+)
+from photokit.io.excel import validate_segment_names, write_metric_excel
 from photokit.io.mat import load_session_mat
 from photokit.models import Segment, Stage2Result
-from photokit.plotting.auc import plot_auc_figure, plot_summary
+from photokit.plotting.auc import plot_auc_figure
 from photokit.plotting.style import apply_style
+from photokit.processing.auc import compute_stats_row
 from photokit.ui.dialogs import ask_mat_file
 from photokit.ui.reporting import ConsoleReporter, ProgressReporter
-from photokit.utils.files import normalize_figure_formats
+from photokit.utils.colors import (
+    normalize_color_list,
+    normalize_color_mapping,
+)
+from photokit.utils.files import normalize_figure_formats, resolve_output_dir
 from photokit.utils.formatting import format_number, format_span_name
 
 
@@ -115,8 +133,14 @@ def run_stage2(
     names: Sequence[str] | None = None,
     excel_path: str | Path | None = None,
     figure_formats: Sequence[str] | None = None,
-    save_summary: bool = DEFAULT_SAVE_SUMMARY,
-    show: bool = False,
+    figure_dir: str | Path | None = None,
+    peak_threshold: float | None = None,
+    annotate_metrics: bool = DEFAULT_ANNOTATE_METRICS,
+    show_mean: bool = DEFAULT_SHOW_MEAN,
+    show_peak: bool = DEFAULT_SHOW_PEAK,
+    curve_colors: Mapping[str, str] | None = None,
+    metric_colors: Mapping[str, str] | None = None,
+    fill_colors: Sequence[str] | None = None,
     reporter: ProgressReporter | None = None,
     cancel_event: threading.Event | None = None,
 ) -> Stage2Result:
@@ -128,13 +152,25 @@ def run_stage2(
         names: 段名列表，None 时按时间窗自动命名；段名即 Excel 列头。
         excel_path: Excel 输出路径；None 时放在 MAT 同目录。
         figure_formats: 图片格式列表（png / eps），None 表示 png。
-        save_summary: 是否保存汇总柱状图。
-        show: 是否弹出汇总柱状图窗口（批处理与 GUI 保持 False）。
+        figure_dir: 图片输出目录；None 表示 MAT 同目录下的
+            ``Figures_AUC_Analysis``，相对路径按 MAT 目录解析。
+        peak_threshold: 峰数量阈值（dF/F %），统计各时间段内高度不低于
+            该值的局部极大值个数；None 表示不统计该指标。
+        annotate_metrics: 是否在分段图上标注均值、峰值与峰数量；False
+            时只标注 AUC。
+        show_mean: 是否标注该段平均值；窄段空间不足时仍会省略。
+        show_peak: 是否标注该段峰值；False 时同时省略峰数量标注。
+        curve_colors: 曲线颜色，键为 ``full_line`` / ``zero_line`` /
+            ``separator``；None 表示默认配色。
+        metric_colors: 标注颜色，键为 ``auc_text`` / ``mean_text`` /
+            ``peak_text`` / ``count_text``；None 表示默认配色。
+        fill_colors: 各段面积填充色，段数超过长度时循环取色；None 表示
+            默认色板。
         reporter: 进度汇报实现，None 时输出到终端。
         cancel_event: 取消信号；置位后在下一个文件前停止。
 
     Returns:
-        含 Excel、图片、AUC 矩阵与内存数据的字典；用户取消时只含
+        含 Excel、图片、各指标矩阵与内存数据的字典；用户取消时只含
         {"cancelled": True}。
 
     Raises:
@@ -158,6 +194,15 @@ def run_stage2(
     excel_target = resolve_excel_path(mat_path, excel_path)
     excel_target.parent.mkdir(parents=True, exist_ok=True)
     formats = normalize_figure_formats(figure_formats)
+    resolved_curves = normalize_color_mapping(
+        curve_colors, DEFAULT_STAGE2_CURVE_COLORS
+    )
+    resolved_metrics = normalize_color_mapping(
+        metric_colors, DEFAULT_STAGE2_METRIC_COLORS
+    )
+    resolved_fills = normalize_color_list(
+        fill_colors, DEFAULT_SEGMENT_FILL_COLORS
+    )
 
     data = load_session_mat(mat_path)
     filenames = data["analyzed_files"]
@@ -166,10 +211,18 @@ def run_stage2(
         raise ValueError("MAT 中没有任何已分析文件")
 
     apply_style()
-    figure_dir = mat_path.parent / AUC_FIGURE_DIR
-    figure_dir.mkdir(exist_ok=True)
+    figure_path = resolve_output_dir(mat_path.parent, figure_dir, AUC_FIGURE_DIR)
+    figure_path.mkdir(parents=True, exist_ok=True)
 
     auc_matrix = np.full((count_files, len(segments_list)), np.nan, dtype=float)
+    mean_matrix = np.full((count_files, len(segments_list)), np.nan, dtype=float)
+    peak_matrix = np.full((count_files, len(segments_list)), np.nan, dtype=float)
+    count_values = peak_threshold is not None
+    count_matrix = (
+        np.full((count_files, len(segments_list)), np.nan, dtype=float)
+        if count_values
+        else None
+    )
     saved_figures: list[Path] = []
     cancelled = False
 
@@ -177,8 +230,14 @@ def run_stage2(
         f"正在生成 AUC 分析图：{count_files} 个文件，"
         f"{len(segments_list)} 个时间段"
     )
+    if count_values:
+        reporter.info(
+            f"峰数量阈值：{format_number(float(peak_threshold))} %，"
+            "统计各时间段内高度不低于该值的局部极大值"
+        )
+
     for index in range(count_files):
-        # 只中止尚未处理的文件；已生成的图片和 AUC 会进入最终结果。
+        # 只中止尚未处理的文件；已生成的图片和各指标会进入最终结果。
         if cancel_event is not None and cancel_event.is_set():
             cancelled = True
             break
@@ -197,15 +256,33 @@ def run_stage2(
             time_seconds=time_seconds,
             dff=dff,
             segments=segments_list,
-            figure_dir=figure_dir,
+            figure_dir=figure_path,
             formats=formats,
+            peak_threshold=peak_threshold,
+            annotate_metrics=annotate_metrics,
+            show_mean=show_mean,
+            show_peak=show_peak,
+            curve_colors=resolved_curves,
+            metric_colors=resolved_metrics,
+            fill_colors=resolved_fills,
+        )
+        stats = compute_stats_row(
+            time_seconds, dff, segments_list, peak_threshold
         )
         auc_matrix[index, :] = auc_values
+        mean_matrix[index, :] = stats["mean"]
+        peak_matrix[index, :] = stats["peak"]
+        if count_matrix is not None:
+            count_matrix[index, :] = stats["peak_count"]
         saved_figures.extend(saved)
 
     if cancelled:
         # index 指向第一个未处理文件，因此前 index 行与名称需要保留。
         auc_matrix = auc_matrix[:index, :]
+        mean_matrix = mean_matrix[:index, :]
+        peak_matrix = peak_matrix[:index, :]
+        if count_matrix is not None:
+            count_matrix = count_matrix[:index, :]
         filenames = filenames[:index]
 
     # 有效参数随结果落盘，作为复现记录；读取方不依赖这些字段
@@ -217,41 +294,53 @@ def run_stage2(
         "segment_names": "; ".join(names_list),
         "excel_path": str(excel_target),
         "figure_formats": ",".join(formats),
-        "save_summary": save_summary,
+        "figure_dir": str(figure_path),
+        "peak_threshold": (
+            float(peak_threshold) if count_values else "未统计"
+        ),
+        "annotate_metrics": annotate_metrics,
+        "show_mean": show_mean,
+        "show_peak": show_peak,
+        "curve_colors": json.dumps(
+            resolved_curves, ensure_ascii=False, sort_keys=True
+        ),
+        "metric_colors": json.dumps(
+            resolved_metrics, ensure_ascii=False, sort_keys=True
+        ),
+        "fill_colors": json.dumps(resolved_fills, ensure_ascii=False),
     }
-    write_auc_excel(excel_target, filenames, names_list, auc_matrix, params=params)
-
-    summary_path: Path | None = (
-        figure_dir / SUMMARY_FIGURE_BASENAME if save_summary else None
+    metric_sheets: list[tuple[str, np.ndarray]] = [
+        (EXCEL_SHEET_TITLE, auc_matrix),
+        (MEAN_SHEET_TITLE, mean_matrix),
+        (PEAK_SHEET_TITLE, peak_matrix),
+    ]
+    if count_matrix is not None:
+        metric_sheets.append((PEAK_COUNT_SHEET_TITLE, count_matrix))
+    write_metric_excel(
+        excel_target, filenames, names_list, metric_sheets, params=params
     )
-    summary_saved: list[Path] = []
-    if filenames:
-        # 全部被取消时没有可比的数据，跳过汇总图
-        summary_saved = plot_summary(
-            auc_values=auc_matrix,
-            names=names_list,
-            save_path=summary_path,
-            formats=formats,
-            show=show,
-        )
 
     reporter.info("分析完成！")
     reporter.info(f"Excel结果已保存至: {excel_target}")
-    reporter.info(f"中间过程图片已保存至: {figure_dir}")
-    for path in summary_saved:
-        reporter.info(f"汇总图已保存至: {path}")
+    reporter.info(f"中间过程图片已保存至: {figure_path}")
 
     return {
         "cancelled": cancelled,
         "mat_file": mat_path,
-        "figure_dir": figure_dir,
+        "figure_dir": figure_path,
         "figures": saved_figures,
         "excel": excel_target,
         "auc": auc_matrix,
+        "mean": mean_matrix,
+        "peak": peak_matrix,
+        "peak_count": count_matrix,
+        "peak_threshold": peak_threshold,
+        "annotate_metrics": annotate_metrics,
+        "show_mean": show_mean,
+        "show_peak": show_peak,
         "headers": names_list,
         "filenames": filenames,
         "segments": segments_list,
         "names": names_list,
-        "summary": summary_saved,
         "data": data,
     }

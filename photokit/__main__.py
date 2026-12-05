@@ -36,7 +36,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     subparsers.add_parser(
         "stage2",
         add_help=False,
-        help="第二段：分段 AUC 分析，输出 Excel 与图",
+        help="第二段：分段 AUC、均值、峰值与峰数量分析，输出 Excel 与图",
     )
     subparsers.add_parser(
         "selftest",

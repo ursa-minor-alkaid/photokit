@@ -14,6 +14,7 @@
     nanmean                 : 忽略 NaN 的均值
     nanstd                  : 忽略 NaN 的标准差
     trapezoid_integral      : 梯形积分
+    count_local_maxima_above : 统计高度不低于阈值的局部极大值个数
 
 行为约定：
 - 中值滤波的偶数阶窗口为 x(k-order/2 : k+order/2-1)，当前点之前取
@@ -31,7 +32,7 @@ from __future__ import annotations
 import warnings
 
 import numpy as np
-from scipy.signal import butter, filtfilt as scipy_filtfilt
+from scipy.signal import butter, filtfilt as scipy_filtfilt, find_peaks
 
 
 def median_filter_truncated(x: np.ndarray, order: int) -> np.ndarray:
@@ -202,7 +203,7 @@ def nanstd(values: np.ndarray, axis: int | None = 0) -> np.ndarray:
 
     counts = np.sum(~np.isnan(array), axis=axis)
     result = np.asarray(result, dtype=float)
-    # 单样本的样本标准差没有定义，但汇总图中将其视为无离散程度。
+    # 单样本的样本标准差没有定义，这里按 0 处理，避免调用方得到 NaN。
     result = np.where(counts == 1, 0.0, result)
     return result
 
@@ -212,3 +213,17 @@ def trapezoid_integral(y: np.ndarray, x: np.ndarray) -> float:
     if hasattr(np, "trapezoid"):
         return float(np.trapezoid(y, x))
     return float(np.trapz(y, x))
+
+
+def count_local_maxima_above(values: np.ndarray, threshold: float) -> int:
+    """统计高度不低于阈值的局部极大值个数。
+
+    局部极大值需要严格大于左右相邻样本，因此首尾样本不计入。平台
+    （连续相等值）按 scipy 的约定只取中点一个峰。阈值比较用 ``>=``，
+    峰值恰好等于阈值时计入。
+    """
+    samples = np.asarray(values, dtype=float).ravel()
+    if samples.size < 3:
+        return 0
+    peaks, _ = find_peaks(samples)
+    return int(np.count_nonzero(samples[peaks] >= float(threshold)))

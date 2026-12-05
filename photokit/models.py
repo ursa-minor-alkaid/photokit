@@ -56,10 +56,15 @@ class SessionSignals(_SessionSignalsRequired, total=False):
 
 
 class Stage1Result(TypedDict, total=False):
-    """第一段处理管线的返回结果。"""
+    """第一段处理管线的返回结果。
+
+    ``input_dir`` 是输出基准目录（首个输入文件所在目录），
+    ``input_files`` 是实际处理的 .ppd 文件列表。
+    """
 
     cancelled: bool
     input_dir: Path
+    input_files: list[Path]
     figure_dir: Path
     mat_file: Path
     figures: list[Path]
@@ -68,7 +73,12 @@ class Stage1Result(TypedDict, total=False):
 
 
 class Stage2Result(TypedDict, total=False):
-    """第二段分析管线的返回结果。"""
+    """第二段分析管线的返回结果。
+
+    ``auc`` / ``mean`` / ``peak`` 的形状都是 (文件数, 时间段数)。
+    ``peak_count`` 只在给定阈值时存在，``peak_threshold`` 为 None 表示
+    本次运行未统计峰数量。
+    """
 
     cancelled: bool
     mat_file: Path
@@ -76,7 +86,13 @@ class Stage2Result(TypedDict, total=False):
     figures: list[Path]
     excel: Path
     auc: np.ndarray
+    mean: np.ndarray
+    peak: np.ndarray
+    peak_count: np.ndarray
+    peak_threshold: float | None
+    annotate_metrics: bool
+    show_mean: bool
+    show_peak: bool
     headers: list[str]
     filenames: list[str]
-    summary: list[Path]
     data: dict[str, Any]

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """图形界面主窗口。
 
-窗口内不再放品牌标题条：应用名进原生标题栏，并随标签页变化；菜单栏
+窗口内不再放品牌标题条：应用名进原生标题栏，不随标签页变化；菜单栏
 下面直接是两段处理的标签页，最底部是状态栏。第一段结束后会把生成的
 MAT 自动填入第二段，「下一步」按钮同时切换标签页。
 """
@@ -12,6 +12,7 @@ from pathlib import Path
 
 from PySide6.QtGui import QAction, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QApplication,
     QLabel,
     QMainWindow,
     QMessageBox,
@@ -22,32 +23,43 @@ from PySide6.QtWidgets import (
 
 from photokit import __version__
 from photokit.gui.panels import Stage1Panel, Stage2Panel
-from photokit.gui.theme import METRICS
+from photokit.gui.theme import METRICS, apply_theme
 
 _APP_TITLE = "photokit 光纤光度法钙信号分析"
 
 _HELP_TEXT = """两段流程：
 
 ① 预处理
-   选择存放 .ppd 文件的文件夹 → 设置分析时长、降采样、平滑 →
-   输出 Figures_Preprocessing/ 图片与一个 MAT 文件。
+   添加一个或多个 .ppd 文件，或整个文件夹 → 设置分析时长、降采样、平滑 →
+   输出逐文件图片与一个 MAT 文件。
+   MAT 与图片目录可分别指定；留空时沿用上次的输出位置。
 
 ② 分段 AUC
    选择上一步生成的 MAT → 在表格里编辑时间段（开始秒 / 结束秒 / 段名）→
-   输出 Figures_AUC_Analysis/ 图片、汇总柱状图与 Excel。
+   输出逐文件图片与 Excel。
+   表格下方的「分析参数」控制平均值 / 峰值显示与峰数量阈值；
+   输出面板分别指定 Excel、图片目录与图片格式。
+   Excel 按指标分表：AUC、均值、峰值；勾选阈值后另加峰数量表。
 
 快捷键：
    F5 / Ctrl+Enter    运行当前这一段
-   Ctrl+O             选择当前这一段的输入（文件夹 / MAT）
+   Ctrl+O             添加当前这一段的输入（PPD 文件 / MAT）
    Ctrl+1 / Ctrl+2    切换标签页
    Ctrl+L             清空日志
    Insert             在时间段表格里添加一行
+   Delete             在输入清单里移除选中文件
 
 几点说明：
-· 路径框支持把文件夹或文件直接拖进来。
+· 输入支持一次拖入多个文件或文件夹，清单可逐项移除或整体清空。
+· 不同文件夹里出现同名 .ppd 时，结果与图片名会自动加父目录前缀。
 · 参数会自动记住，下次打开沿用上次的设置。
+· 输出文件已存在时，运行前会先确认是否覆盖。
 · MAT 的 Params 字段与 Excel 的 Params 表记录本次运行参数，用于复现。
-· 图片样式统一固定，不提供调节：样式不属于分析结果。
+· 曲线与 AUC 指标的颜色可在右侧「颜色配置」中修改，提供预设色板、
+  可视化色盘与手动输入三种方式；颜色立即作用于预览，导出图片在下次
+  运行时按当前颜色生成。
+· 「设置 → 刷新窗口」会重新应用界面样式并重绘全部面板，用于恢复
+  偶发的显示残留。
 """
 
 
@@ -56,9 +68,9 @@ class MainWindow(QMainWindow):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.resize(1340, 940)
-        self.setMinimumSize(1120, 720)
-        self._apply_title(0)
+        self.setMinimumSize(940, 600)
+        self._resize_to_screen()
+        self.setWindowTitle(_APP_TITLE)
 
         central = QWidget()
         central.setObjectName("RootPage")
@@ -72,7 +84,6 @@ class MainWindow(QMainWindow):
         self.stage2_panel = Stage2Panel()
         self.tabs.addTab(self.stage1_panel, "预处理")
         self.tabs.addTab(self.stage2_panel, "分段 AUC")
-        self.tabs.tabBar().setFixedHeight(METRICS["tab_h"] + 1)
         layout.addWidget(self.tabs)
 
         self.setCentralWidget(central)
@@ -84,6 +95,17 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     # 界面
     # ------------------------------------------------------------------
+    def _resize_to_screen(self) -> None:
+        """初始尺寸不超过屏幕可用区域，避免小屏上窗口右侧被裁掉。"""
+        screen = QApplication.primaryScreen()
+        if screen is None:
+            self.resize(1340, 940)
+            return
+        available = screen.availableGeometry()
+        width = min(1340, max(940, available.width() - 24))
+        height = min(940, max(600, available.height() - 48))
+        self.resize(width, height)
+
     def _build_menu(self) -> None:
         self.menuBar().setFixedHeight(24)
 
@@ -97,6 +119,12 @@ class MainWindow(QMainWindow):
         quit_action.setShortcut(QKeySequence.StandardKey.Quit)
         quit_action.triggered.connect(self.close)
         file_menu.addAction(quit_action)
+
+        settings_menu = self.menuBar().addMenu("设置(&S)")
+        self._refresh_action = QAction("刷新窗口", self)
+        self._refresh_action.setStatusTip("重新应用界面样式并重绘窗口")
+        self._refresh_action.triggered.connect(self._refresh_window)
+        settings_menu.addAction(self._refresh_action)
 
         help_menu = self.menuBar().addMenu("帮助(&H)")
         help_action = QAction("使用说明", self)
@@ -159,14 +187,28 @@ class MainWindow(QMainWindow):
     def _pick_current(self) -> None:
         self._current_panel().pick_input()
 
-    def _apply_title(self, index: int) -> None:
-        stage = "预处理" if index == 0 else "分段 AUC"
-        self.setWindowTitle(f"{_APP_TITLE} — {stage}")
+    def _refresh_window(self) -> None:
+        """重新应用主题、重算布局并整体重绘，用于恢复显示残留。"""
+        app = QApplication.instance()
+        if app is not None:
+            apply_theme(app)
+        # 样式表重新应用后逐个控件重新抛光，尺寸与字体才会全部刷新。
+        for widget in self.findChildren(QWidget):
+            widget.style().unpolish(widget)
+            widget.style().polish(widget)
+            widget.updateGeometry()
+        central = self.centralWidget()
+        if central is not None and central.layout() is not None:
+            central.layout().activate()
+        self.stage1_panel.refresh_view()
+        self.stage2_panel.refresh_view()
+        self.update()
+        self.repaint()
+        self.statusBar().showMessage("窗口已刷新", 3000)
 
     def _on_tab_changed(self, index: int) -> None:
-        self._apply_title(index)
         self._pick_action.setText(
-            "选择 PPD 数据文件夹…" if index == 0 else "打开 MAT 文件…"
+            "添加 PPD 文件…" if index == 0 else "打开 MAT 文件…"
         )
 
     def _on_busy(self, stage: str, busy: bool) -> None:
@@ -208,7 +250,7 @@ class MainWindow(QMainWindow):
             f"{_APP_TITLE}\n"
             f"版本 {__version__}\n\n"
             "两段式流程：PPD 预处理 → 分段 AUC，\n"
-            "结果参数全部开放，绘图样式统一固定。",
+            "结果参数与配色全部开放，线宽与版式统一固定。",
         )
 
     # ------------------------------------------------------------------

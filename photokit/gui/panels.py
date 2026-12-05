@@ -7,6 +7,10 @@
     左栏 440 ┊ 右栏（预览 / 日志，上下可拖）
     底部工具条 48（状态在左、动作在右）
 
+左栏按「输入 → 分析参数 → 输出」三段分开，输入与输出不再混在同一个
+面板里。输入可以是一次选多个文件、一个文件夹，或两者的混合；输出路径
+留空时按基准目录自动命名，基准目录优先沿用上次运行的输出位置。
+
 参数全部直接暴露在表单上，绘图样式不出现在界面里。实际计算交给
 `TaskRunner` 在工作线程中完成，面板只负责收集参数与展示结果。
 """
@@ -16,15 +20,14 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Sequence
 
-from PySide6.QtCore import QSettings, QSize, Qt, QUrl, Signal
+from PySide6.QtCore import QSettings, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QIcon
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
-    QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -33,29 +36,49 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QSplitter,
     QVBoxLayout,
     QWidget,
 )
 
+from photokit.config.constants import (
+    AUC_FIGURE_DIR,
+    EXCEL_SUFFIX,
+    MAT_SUFFIX,
+    PREPROCESSING_FIGURE_DIR,
+    SUPPORTED_FIGURE_FORMATS,
+)
 from photokit.config.defaults import (
+    DEFAULT_ANNOTATE_METRICS,
     DEFAULT_COMBINE_EVERY_N,
+    DEFAULT_COUNT_PEAKS,
     DEFAULT_FIT_METHOD,
+    DEFAULT_PEAK_THRESHOLD,
     DEFAULT_SAVE_PARAMS,
-    DEFAULT_SAVE_SUMMARY,
+    DEFAULT_SEGMENT_FILL_COLORS,
     DEFAULT_SEGMENT_NAMES,
     DEFAULT_SEGMENTS,
+    DEFAULT_SHOW_MEAN,
+    DEFAULT_SHOW_PEAK,
     DEFAULT_SMOOTH_SPAN,
+    DEFAULT_STAGE1_CURVE_COLORS,
+    DEFAULT_STAGE2_CURVE_COLORS,
+    DEFAULT_STAGE2_METRIC_COLORS,
     DEFAULT_TOTAL_MINUTES,
 )
-from photokit.gui.preview import FigurePreview
+from photokit.gui.colors import ColorConfigPanel, ColorGroup
+from photokit.gui.preview import FigurePreview, ZoomableFigurePreview
 from photokit.gui.theme import METRICS
 from photokit.gui.widgets import (
     ElidedLabel,
     FileRow,
+    InputSelector,
     LogView,
+    MatRecordingList,
     Panel,
+    ResultTable,
     SegmentTable,
     field_label,
     h_separator,
@@ -67,10 +90,10 @@ from photokit.gui.widgets import (
 from photokit.gui.workers import TaskRunner
 from photokit.pipelines.stage1 import default_mat_name, run_stage1
 from photokit.pipelines.stage2 import default_excel_path, run_stage2
-from photokit.plotting.auc import build_auc_figure, build_summary_figure
+from photokit.plotting.auc import build_auc_figure
 from photokit.plotting.preprocessing import build_preprocessing_figure
 from photokit.processing.preprocessing import PreprocessedTrace
-from photokit.utils.files import count_ppd_files, formats_from_choice
+from photokit.utils.files import formats_from_choice
 
 Task = Callable[[], dict]
 
@@ -97,6 +120,7 @@ class RunBar(QWidget):
     run_clicked = Signal()
     cancel_clicked = Signal()
     open_clicked = Signal()
+    open_figures_clicked = Signal()
     next_clicked = Signal()
 
     def __init__(
@@ -117,10 +141,14 @@ class RunBar(QWidget):
 
         self.status = ElidedLabel("就绪")
         self.status.setObjectName("Status")
-        self.status.setFixedWidth(260)
+        self.status.setMinimumWidth(90)
+        # 状态文字吸收剩余宽度，窗口变窄时省略而不是把右侧按钮挤出窗口。
+        self.status.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
 
         self.progress = QProgressBar()
-        self.progress.setFixedSize(240, 10)
+        self.progress.setFixedSize(140, 10)
         self.progress.setTextVisible(False)
         self.progress.setRange(0, 1)
         self.progress.setValue(0)
@@ -133,27 +161,32 @@ class RunBar(QWidget):
 
         self.open_button = QPushButton("打开输出目录")
         self.open_button.setFixedHeight(METRICS["btn_h"])
-        self.open_button.setMinimumWidth(110)
+        self.open_button.setMinimumWidth(96)
         self.open_button.setEnabled(False)
+
+        self.figures_button = QPushButton("打开图片目录")
+        self.figures_button.setFixedHeight(METRICS["btn_h"])
+        self.figures_button.setMinimumWidth(96)
+        self.figures_button.setEnabled(False)
 
         self.next_button = QPushButton(next_label)
         self.next_button.setFixedHeight(METRICS["btn_h"])
-        self.next_button.setMinimumWidth(110)
+        self.next_button.setMinimumWidth(124)
         self.next_button.setVisible(False)
 
         self.cancel_button = QPushButton("取消")
-        self.cancel_button.setFixedSize(76, METRICS["btn_h"])
+        self.cancel_button.setFixedSize(68, METRICS["btn_h"])
         self.cancel_button.setEnabled(False)
 
         self.run_button = QPushButton(run_label)
         self.run_button.setObjectName("Primary")
-        self.run_button.setFixedSize(132, METRICS["btn_primary_h"])
+        self.run_button.setFixedSize(128, METRICS["btn_primary_h"])
 
-        layout.addWidget(self.status)
+        layout.addWidget(self.status, 1)
         layout.addWidget(self.progress)
         layout.addWidget(self.count)
-        layout.addStretch(1)
         layout.addWidget(self.open_button)
+        layout.addWidget(self.figures_button)
         layout.addWidget(self.next_button)
         layout.addWidget(self.cancel_button)
         layout.addWidget(self.run_button)
@@ -161,6 +194,7 @@ class RunBar(QWidget):
         self.run_button.clicked.connect(self.run_clicked)
         self.cancel_button.clicked.connect(self.cancel_clicked)
         self.open_button.clicked.connect(self.open_clicked)
+        self.figures_button.clicked.connect(self.open_figures_clicked)
         self.next_button.clicked.connect(self.next_clicked)
 
     # ---- 状态 ----
@@ -184,6 +218,7 @@ class RunBar(QWidget):
             self.progress.setRange(0, 0)
             self.count.setText("")
             self.open_button.setEnabled(False)
+            self.figures_button.setEnabled(False)
             self.next_button.setVisible(False)
             self._set_state("running")
         else:
@@ -194,6 +229,7 @@ class RunBar(QWidget):
         *,
         cancelled: bool,
         open_enabled: bool,
+        figures_enabled: bool,
         next_visible: bool,
     ) -> None:
         """运行结束：进度到位、恢复主按钮、按需放出次级动作。"""
@@ -205,6 +241,7 @@ class RunBar(QWidget):
         self.run_button.setEnabled(True)
         self.cancel_button.setEnabled(False)
         self.open_button.setEnabled(open_enabled)
+        self.figures_button.setEnabled(figures_enabled)
         self.next_button.setVisible(next_visible and bool(self.next_button.text()))
 
     def fail(self) -> None:
@@ -236,6 +273,13 @@ class PipelinePanel(QWidget):
     RUN_LABEL = "开始"
     NEXT_LABEL = ""
     PREVIEW_PLACEHOLDER = ""
+    PREVIEW_CLASS: type[FigurePreview] = FigurePreview
+    # 颜色配置项；子类按需覆盖。
+    COLOR_GROUPS: tuple[ColorGroup, ...] = ()
+    # 第二段在预览与日志之间多一块结果表，第一段没有。
+    SHOW_RESULT_TABLE = False
+    # QSettings 里的键前缀，两段各自独立。
+    SETTINGS_PREFIX = ""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -244,9 +288,16 @@ class PipelinePanel(QWidget):
         self._started_at: float | None = None
         self._preview_labels: list[str] = []
         self._output_dir: Path | None = None
-        self._log_expanded = 170
+        self._figure_dir: Path | None = None
+        # 右栏各面板展开时记住的高度，折叠后按此恢复。
+        self._expanded_heights: dict[Panel, int] = {}
         self._settings = QSettings(_SETTINGS_ORG, _SETTINGS_APP)
         self._runner = TaskRunner(self)
+        # 连续改色或批量重置时合并成一次重绘，避免逐次重建 Figure。
+        self._color_timer = QTimer(self)
+        self._color_timer.setSingleShot(True)
+        self._color_timer.setInterval(120)
+        self._color_timer.timeout.connect(self._apply_color_change)
 
         self._build_layout()
         self._connect_signals()
@@ -274,15 +325,13 @@ class PipelinePanel(QWidget):
         left_layout.setContentsMargins(0, 0, 0, 0)
         left_layout.setSpacing(6)
 
-        caption = QLabel(self.CAPTION)
+        caption = ElidedLabel(self.CAPTION)
         caption.setObjectName("Caption")
         caption.setFixedHeight(18)
         left_layout.addWidget(caption)
 
-        self._input_panel = Panel("数据与输出")
-        self._param_panel = Panel("分析参数")
+        self._input_panel = Panel("输入")
         self._build_input_panel(self._input_panel)
-        self._build_param_panel(self._param_panel)
 
         container = QWidget()
         container.setObjectName("LeftColumn")
@@ -290,7 +339,15 @@ class PipelinePanel(QWidget):
         stack.setContentsMargins(0, 0, 0, 0)
         stack.setSpacing(8)
         stack.addWidget(self._input_panel)
-        stack.addWidget(self._param_panel)
+        self._form_panels: list[Panel] = [self._input_panel]
+        # 中间面板由子类决定：第一段只有一个「分析参数」，
+        # 第二段是「时间段」加「分析参数」。
+        self._build_middle_panels(stack)
+
+        self._output_panel = Panel("输出")
+        self._build_output_panel(self._output_panel)
+        stack.addWidget(self._output_panel)
+        self._form_panels.append(self._output_panel)
         stack.addStretch(1)
 
         scroll = QScrollArea()
@@ -315,14 +372,51 @@ class PipelinePanel(QWidget):
     def _build_right_column(self) -> QWidget:
         self._preview_combo = QComboBox()
         self._preview_combo.setFixedHeight(METRICS["btn_in_head_h"])
-        self._preview_combo.setMinimumWidth(200)
+        self._preview_combo.setMinimumWidth(160)
         self._preview_combo.setVisible(False)
 
-        self._preview = FigurePreview(self.PREVIEW_PLACEHOLDER)
+        self._preview = self.PREVIEW_CLASS(self.PREVIEW_PLACEHOLDER)
         self._preview_panel = Panel("结果预览")
         self._preview_panel.add_header_widget(self._preview_combo)
         self._preview_panel.body_layout().setContentsMargins(8, 8, 8, 8)
         self._preview_panel.add_widget(self._preview, 1)
+
+        self._result_table = None
+        self._result_panel = None
+        if self.SHOW_RESULT_TABLE:
+            self._result_table = ResultTable()
+            self._result_panel = Panel("结果表")
+            self._result_panel.add_header_widget(self._result_table.toolbar)
+            self._result_panel.body_layout().setContentsMargins(8, 6, 8, 8)
+            self._result_panel.add_widget(self._result_table, 1)
+            self._result_panel.setMinimumHeight(120)
+
+        self._colors = ColorConfigPanel(self.COLOR_GROUPS)
+        self._color_panel = Panel("颜色配置")
+        self._color_reset = text_button("恢复默认")
+        self._color_reset.setToolTip("恢复全部颜色的默认值")
+        self._color_reset.clicked.connect(self._reset_colors)
+        self._color_fold_button = QPushButton()
+        self._color_fold_button.setObjectName("IconButton")
+        self._color_fold_button.setFixedSize(32, METRICS["btn_in_head_h"])
+        self._color_fold_button.setToolTip("折叠 / 展开颜色配置")
+        self._color_fold_button.clicked.connect(self._toggle_color_panel)
+        self._color_panel.add_header_widget(self._color_reset)
+        self._color_panel.add_header_widget(self._v_separator())
+        self._color_panel.add_header_widget(self._color_fold_button)
+        self._color_panel.body_layout().setContentsMargins(8, 6, 8, 8)
+        color_scroll = QScrollArea()
+        color_scroll.setWidgetResizable(True)
+        color_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        color_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        color_scroll.setWidget(self._colors)
+        self._color_panel.add_widget(color_scroll, 1)
+        self._color_panel.setMinimumHeight(0)
+        self._update_fold_icon(self._color_fold_button, False)
+        # 运行期间随表单一起锁定，避免改色与清空预览互相竞争。
+        self._form_panels.append(self._color_panel)
 
         self._log = LogView()
         self._log_panel = Panel("运行日志")
@@ -339,17 +433,38 @@ class PipelinePanel(QWidget):
         self._log_panel.add_header_widget(self._fold_button)
         self._log_panel.body_layout().setContentsMargins(8, 8, 8, 8)
         self._log_panel.add_widget(self._log, 1)
-        self._update_fold_icon(False)
+        self._update_fold_icon(self._fold_button, False)
 
+        # 右栏顺序：预览 → 颜色配置 → 结果表（仅第二段）→ 日志。
         self._right_split = QSplitter(Qt.Orientation.Vertical)
         self._right_split.setChildrenCollapsible(False)
-        self._right_split.addWidget(self._preview_panel)
-        self._right_split.addWidget(self._log_panel)
-        self._right_split.setStretchFactor(0, 3)
-        self._right_split.setStretchFactor(1, 1)
-        self._right_split.setSizes([600, 170])
+        panels = [self._preview_panel, self._color_panel]
+        weights = [4, 4]
+        self._panel_min_heights: dict[Panel, int] = {
+            self._preview_panel: 260,
+            self._color_panel: 0,
+            self._log_panel: 96,
+        }
+        if self._result_panel is not None:
+            panels.append(self._result_panel)
+            weights.append(2)
+            self._panel_min_heights[self._result_panel] = 120
+        panels.append(self._log_panel)
+        weights.append(1)
+        for index, widget in enumerate(panels):
+            self._right_split.addWidget(widget)
+            self._right_split.setStretchFactor(index, weights[index])
+        self._right_split.setSizes(self._proportional_sizes(weights))
         self._log_panel.setMinimumHeight(96)
         return self._right_split
+
+    @staticmethod
+    def _proportional_sizes(
+        weights: Sequence[int], total: int = 860
+    ) -> list[int]:
+        """按权重分配右栏初始高度，避免各面板尺寸之和溢出可用高度。"""
+        base = max(int(total / max(sum(weights), 1)), 1)
+        return [max(base * weight, 30) for weight in weights]
 
     @staticmethod
     def _v_separator() -> QWidget:
@@ -367,13 +482,26 @@ class PipelinePanel(QWidget):
     def _build_input_panel(self, panel: Panel) -> None:
         raise NotImplementedError
 
+    def _build_middle_panels(self, stack: QVBoxLayout) -> None:
+        """在输入与输出之间构建面板；默认只有一个「分析参数」。"""
+        self._param_panel = Panel("分析参数")
+        self._build_param_panel(self._param_panel)
+        stack.addWidget(self._param_panel)
+        self._form_panels.append(self._param_panel)
+
     def _build_param_panel(self, panel: Panel) -> None:
         raise NotImplementedError
+
+    def _build_output_panel(self, panel: Panel) -> None:
+        raise NotImplementedError
+
+    def _populate_result_table(self, result: dict) -> None:
+        """子类可把结果写入结果表；默认没有结果表。"""
 
     def _build_task(self) -> Task | None:
         raise NotImplementedError
 
-    def _render_preview(self, index: int) -> None:
+    def _render_preview(self, index: int, keep_view: bool = False) -> None:
         raise NotImplementedError
 
     def _preview_labels_for(self, result: dict) -> list[str]:
@@ -387,8 +515,10 @@ class PipelinePanel(QWidget):
         self.run_bar.run_clicked.connect(self.trigger_run)
         self.run_bar.cancel_clicked.connect(self._runner.cancel)
         self.run_bar.open_clicked.connect(self._open_output_dir)
+        self.run_bar.open_figures_clicked.connect(self._open_figure_dir)
         self.run_bar.next_clicked.connect(self.next_stage_requested)
         self._preview_combo.currentIndexChanged.connect(self._on_preview_changed)
+        self._colors.changed.connect(self._color_timer.start)
         self._runner.log.connect(self._log.append_line)
         self._runner.progress.connect(self._on_progress)
         self._runner.finished.connect(self._on_finished)
@@ -420,6 +550,8 @@ class PipelinePanel(QWidget):
 
     def _reset_preview(self) -> None:
         self._preview.clear()
+        if self._result_table is not None:
+            self._result_table.clear()
         self._preview_labels = []
         self._preview_combo.blockSignals(True)
         self._preview_combo.clear()
@@ -450,17 +582,30 @@ class PipelinePanel(QWidget):
         if output_dir is not None:
             self._output_dir = output_dir
             self.run_bar.open_button.setToolTip(str(output_dir))
+            self._remember_output_dir(output_dir)
+
+        figure_dir = result.get("figure_dir")
+        figure_path = (
+            Path(figure_dir)
+            if figure_dir and Path(figure_dir).is_dir()
+            else None
+        )
+        if figure_path is not None:
+            self._figure_dir = figure_path
+            self.run_bar.figures_button.setToolTip(str(figure_path))
 
         self._populate_preview(result)
+        self._populate_result_table(result)
         self.run_bar.finish(
             cancelled=cancelled,
             open_enabled=output_dir is not None,
+            figures_enabled=figure_path is not None,
             next_visible=bool(self.NEXT_LABEL),
         )
         self.completed.emit(result)
 
     def _populate_preview(self, result: dict) -> None:
-        """按返回顺序填充预览项；第二段额外把汇总图追加到末尾。"""
+        """按返回顺序填充预览项。"""
         self._preview_labels = self._preview_labels_for(result)
         self._preview_combo.blockSignals(True)
         self._preview_combo.clear()
@@ -480,8 +625,8 @@ class PipelinePanel(QWidget):
 
     def _set_busy(self, busy: bool) -> None:
         """运行期间锁定表单；结束后恢复按钮并通知另一段面板。"""
-        self._input_panel.setEnabled(not busy)
-        self._param_panel.setEnabled(not busy)
+        for panel in self._form_panels:
+            panel.setEnabled(not busy)
         if busy:
             self._started_at = time.monotonic()
             self.run_bar.set_running(True)
@@ -504,8 +649,43 @@ class PipelinePanel(QWidget):
         if index >= 0 and self._result is not None:
             self._render_preview(index)
 
+    # ------------------------------------------------------------------
+    # 颜色
+    # ------------------------------------------------------------------
+    def _apply_color_change(self) -> None:
+        """颜色变化后保存配置并重画当前预览；运行期间只保存不重画。"""
+        self._save_color_settings()
+        if self._runner.busy or self._result is None:
+            return
+        index = self._preview_combo.currentIndex()
+        if index >= 0:
+            self._render_preview(index, keep_view=True)
+
+    def _reset_colors(self) -> None:
+        """恢复全部默认颜色；颜色面板统一发一次变更信号后合并重绘。"""
+        self._colors.reset_defaults()
+
+    def _toggle_color_panel(self) -> None:
+        collapsed = not self._color_panel.is_collapsed()
+        self._toggle_right_panel(self._color_panel, collapsed)
+        self._update_fold_icon(self._color_fold_button, collapsed)
+        self._settings.setValue(self._color_collapsed_key(), collapsed)
+
+    def _save_color_settings(self) -> None:
+        self._settings.setValue(
+            self._color_settings_key(),
+            json.dumps(self._colors.payload(), ensure_ascii=False),
+        )
+
+    def _color_settings_key(self) -> str:
+        return f"{self.__class__.__name__}/color_config"
+
+    def _color_collapsed_key(self) -> str:
+        return f"{self.__class__.__name__}/color_collapsed"
+
     def _output_dir_for(self, result: dict) -> Path | None:
-        for key in ("input_dir", "mat_file", "excel"):
+        """数据输出所在目录：Excel / MAT 优先，其次图片目录。"""
+        for key in ("excel", "mat_file"):
             value = result.get(key)
             if not value:
                 continue
@@ -522,31 +702,103 @@ class PipelinePanel(QWidget):
             return
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._output_dir)))
 
+    def _open_figure_dir(self) -> None:
+        if self._figure_dir is None:
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._figure_dir)))
+
     # ------------------------------------------------------------------
-    # 日志折叠
+    # 输出路径
     # ------------------------------------------------------------------
-    def _update_fold_icon(self, collapsed: bool) -> None:
-        name = "arrow_right.png" if collapsed else "arrow_down.png"
-        self._fold_button.setIcon(QIcon(str(_ASSETS / name)))
-        self._fold_button.setIconSize(
-            QSize(5, 8) if collapsed else QSize(8, 5)
+    def _remember_output_dir(self, directory: Path) -> None:
+        """记录本次实际使用的输出目录，下次运行时作为默认基准。"""
+        if self.SETTINGS_PREFIX:
+            self._settings.setValue(
+                f"{self.SETTINGS_PREFIX}/last_output_dir", str(directory)
+            )
+
+    @staticmethod
+    def _resolve_path(text: str, base: Path) -> Path | None:
+        """把界面上的路径解析成绝对路径；空串返回 None。"""
+        value = str(text).strip()
+        if not value:
+            return None
+        path = Path(value).expanduser()
+        if not path.is_absolute():
+            path = base / path
+        return path
+
+    def _ask_overwrite(
+        self,
+        files: Sequence[Path],
+        figure_dir: Path,
+    ) -> bool:
+        """列出会被覆盖的输出，用户确认后才继续。"""
+        existing = [str(path) for path in files if path.exists()]
+        if figure_dir.is_dir():
+            try:
+                count = sum(
+                    1
+                    for item in figure_dir.iterdir()
+                    if item.is_file()
+                    and item.suffix.lower().lstrip(".")
+                    in SUPPORTED_FIGURE_FORMATS
+                )
+            except OSError:
+                count = 0
+            if count:
+                existing.append(f"图片：{figure_dir} 内已有 {count} 个文件")
+        if not existing:
+            return True
+        lines = "\n".join(f"· {item}" for item in existing)
+        answer = QMessageBox.question(
+            self,
+            "输出已存在",
+            f"以下输出将被覆盖：\n{lines}\n\n是否继续？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
         )
+        return answer == QMessageBox.StandardButton.Yes
+
+    # ------------------------------------------------------------------
+    # 右栏折叠
+    # ------------------------------------------------------------------
+    def _update_fold_icon(self, button: QPushButton, collapsed: bool) -> None:
+        name = "arrow_right.png" if collapsed else "arrow_down.png"
+        button.setIcon(QIcon(str(_ASSETS / name)))
+        button.setIconSize(QSize(5, 8) if collapsed else QSize(8, 5))
+
+    def _toggle_right_panel(self, panel: Panel, collapsed: bool) -> None:
+        """折叠或展开右栏某个面板，高度差额由预览面板吸收。"""
+        sizes = self._right_split.sizes()
+        index = self._right_split.indexOf(panel)
+        if index < 0 or not sizes or sum(sizes) <= 0:
+            return
+        current = sizes[index]
+        if collapsed:
+            self._expanded_heights[panel] = max(current, 120)
+            panel.setMinimumHeight(0)
+            panel.set_collapsed(True)
+            target = METRICS["panel_head_h"] + 2
+        else:
+            panel.set_collapsed(False)
+            panel.setMinimumHeight(self._panel_min_heights.get(panel, 0))
+            target = max(
+                self._expanded_heights.get(panel, 160),
+                self._panel_min_heights.get(panel, 0),
+                120,
+            )
+        if current == target:
+            return
+        new_sizes = list(sizes)
+        new_sizes[index] = target
+        new_sizes[0] = max(new_sizes[0] + (current - target), 200)
+        self._right_split.setSizes(new_sizes)
 
     def _toggle_log(self) -> None:
         collapsed = not self._log_panel.is_collapsed()
-        sizes = self._right_split.sizes()
-        total = sum(sizes) if sum(sizes) else 800
-        if collapsed:
-            self._log_expanded = max(sizes[1], 120)
-            self._log_panel.setMinimumHeight(0)
-            self._log_panel.set_collapsed(True)
-            self._right_split.setSizes([total - 30, 30])
-        else:
-            self._log_panel.set_collapsed(False)
-            log_height = max(self._log_expanded, 120)
-            self._log_panel.setMinimumHeight(96)
-            self._right_split.setSizes([max(total - log_height, 200), log_height])
-        self._update_fold_icon(collapsed)
+        self._toggle_right_panel(self._log_panel, collapsed)
+        self._update_fold_icon(self._fold_button, collapsed)
         self._settings.setValue(self._log_key(), collapsed)
 
     def _log_key(self) -> str:
@@ -568,6 +820,10 @@ class PipelinePanel(QWidget):
         """清空日志（Ctrl+L）。"""
         self._log.clear_log()
 
+    def refresh_view(self) -> None:
+        """重绘当前预览画布，供窗口整体刷新时调用。"""
+        self._preview.refresh()
+
     def shutdown(self) -> bool:
         """请求取消并清空预览；返回 False 时调用方应推迟关闭窗口。"""
         self._save_settings()
@@ -579,22 +835,45 @@ class PipelinePanel(QWidget):
     # 设置持久化
     # ------------------------------------------------------------------
     def _load_settings(self) -> None:
-        """子类按需实现。"""
+        """恢复颜色配置与右栏折叠状态；子类可覆盖并调用 super()。"""
+        payload: dict = {}
+        raw = self._settings.value(self._color_settings_key(), "", type=str)
+        if isinstance(raw, str) and raw.strip():
+            try:
+                parsed = json.loads(raw)
+            except (TypeError, ValueError):
+                parsed = {}
+            if isinstance(parsed, dict):
+                payload = parsed
+        self._colors.apply_payload(payload)
+
+        if self._settings.value(self._log_key(), True, type=bool):
+            self._collapse_at_startup(self._log_panel, self._fold_button)
+        if self._settings.value(self._color_collapsed_key(), True, type=bool):
+            self._collapse_at_startup(self._color_panel, self._color_fold_button)
+
+    def _collapse_at_startup(
+        self, panel: Panel, button: QPushButton
+    ) -> None:
+        """构造阶段折叠面板；尺寸交由分割器在首次布局时分配。"""
+        sizes = self._right_split.sizes()
+        index = self._right_split.indexOf(panel)
+        if index >= 0 and sizes:
+            self._expanded_heights[panel] = max(sizes[index], 120)
+        panel.setMinimumHeight(0)
+        panel.set_collapsed(True)
+        self._update_fold_icon(button, True)
 
     def _save_settings(self) -> None:
-        """子类按需实现。"""
-
-    def _restore_log_state(self) -> None:
-        collapsed = self._settings.value(self._log_key(), False, type=bool)
-        if collapsed:
-            self._log_panel.setMinimumHeight(0)
-            self._log_panel.set_collapsed(True)
-            self._right_split.setSizes([740, 30])
-            self._update_fold_icon(True)
+        """保存颜色配置；子类可覆盖并调用 super()。"""
+        self._save_color_settings()
 
 
-def _form_grid() -> QGridLayout:
-    """两列参数网格：84 标签 / 弹性控件 / 20 单位 / 12 组距。"""
+def _form_column() -> QGridLayout:
+    """单列参数网格：84 标签 / 弹性控件 / 20 单位。
+
+    参数面板按单列排布，窄窗口下不会出现右侧控件被裁掉的情况。
+    """
     grid = QGridLayout()
     grid.setContentsMargins(0, 0, 0, 0)
     grid.setHorizontalSpacing(4)
@@ -602,49 +881,48 @@ def _form_grid() -> QGridLayout:
     grid.setColumnMinimumWidth(0, METRICS["label_w"])
     grid.setColumnStretch(1, 1)
     grid.setColumnMinimumWidth(2, METRICS["unit_w"])
-    grid.setColumnMinimumWidth(3, 12)
-    grid.setColumnMinimumWidth(4, METRICS["label_w"])
-    grid.setColumnStretch(5, 1)
     return grid
 
 
 class Stage1Panel(PipelinePanel):
     """第一段：PPD 批量预处理。"""
 
-    CAPTION = "PPD 文件夹 → 参数 → 批处理，输出逐文件 dF/F 图与一个 MAT"
+    CAPTION = "PPD 文件或文件夹 → 参数 → 批处理，输出逐文件 dF/F 图与一个 MAT"
     RUN_LABEL = "开始预处理"
     NEXT_LABEL = "下一步：分段 AUC →"
     PREVIEW_PLACEHOLDER = "尚未生成结果。运行后在此预览逐文件 dF/F 图。"
+    PREVIEW_CLASS = ZoomableFigurePreview
+    SETTINGS_PREFIX = "stage1"
+    COLOR_GROUPS = (
+        ColorGroup(
+            key="curves",
+            title="曲线颜色",
+            labels=(
+                "GCaMP (470)",
+                "Isosbestic (415)",
+                "Fitted Isos",
+                "dF/F",
+                "零线",
+            ),
+            keys=("gcamp", "isosbestic", "fitted_isos", "dff", "zero_line"),
+            defaults=tuple(
+                DEFAULT_STAGE1_CURVE_COLORS[key]
+                for key in ("gcamp", "isosbestic", "fitted_isos", "dff", "zero_line")
+            ),
+        ),
+    )
 
     def __init__(self, parent: QWidget | None = None) -> None:
         self._run_total_minutes = DEFAULT_TOTAL_MINUTES
         super().__init__(parent)
 
     def _build_input_panel(self, panel: Panel) -> None:
-        self._input_meta = panel.add_meta("未选择目录")
-
-        self._input_row = FileRow(
-            mode="dir",
-            placeholder="选择包含 .ppd 文件的文件夹（可直接拖入）",
-            title="选择包含 PPD 文件的文件夹",
+        self._input_selector = InputSelector(
+            title="选择要处理的 PPD 文件",
+            placeholder="添加文件或文件夹，也可直接拖入",
         )
-        self._input_row.changed.connect(self._on_input_changed)
-        panel.add_widget(field_label("PPD 文件夹", fixed=False))
-        panel.add_widget(self._input_row)
-        panel.add_widget(h_separator())
-
-        self._mat_row = FileRow(
-            mode="save",
-            placeholder="留空则自动命名",
-            title="指定 MAT 输出路径",
-            name_filter="MAT 文件 (*.mat)",
-        )
-        self._mat_row.changed.connect(lambda _text: self._update_mat_placeholder())
-        panel.add_widget(field_label("MAT 输出（可选）", fixed=False))
-        panel.add_widget(self._mat_row)
-        self._mat_hint = QLabel()
-        set_hint(self._mat_hint, "留空 → 按分析时长自动命名", "hint")
-        panel.add_widget(self._mat_hint)
+        self._input_selector.changed.connect(self._on_input_changed)
+        panel.add_widget(self._input_selector)
 
     def _build_param_panel(self, panel: Panel) -> None:
         reset_button = text_button("恢复默认")
@@ -659,7 +937,9 @@ class Stage1Panel(PipelinePanel):
         self._total_spin.setFixedHeight(METRICS["ctrl_h"])
         self._total_spin.setValue(DEFAULT_TOTAL_MINUTES)
         self._total_spin.setToolTip("只分析录制开头的这么多分钟，超出部分丢弃")
-        self._total_spin.valueChanged.connect(self._update_mat_placeholder)
+        self._total_spin.valueChanged.connect(
+            lambda _value: self._update_output_placeholders()
+        )
 
         self._combine_spin = QSpinBox()
         self._combine_spin.setRange(1, 100)
@@ -685,6 +965,63 @@ class Stage1Panel(PipelinePanel):
             "ols：普通最小二乘\nirls：稳健回归，抑制神经事件离群点"
         )
 
+        grid = _form_column()
+        grid.addWidget(field_label("分析时长"), 0, 0)
+        grid.addWidget(self._total_spin, 0, 1)
+        grid.addWidget(unit_label("min"), 0, 2)
+
+        grid.addWidget(field_label("降采样因子"), 1, 0)
+        grid.addWidget(self._combine_spin, 1, 1, 1, 2)
+
+        grid.addWidget(field_label("平滑点数"), 2, 0)
+        grid.addWidget(self._smooth_spin, 2, 1, 1, 2)
+
+        grid.addWidget(field_label("对照拟合"), 3, 0)
+        grid.addWidget(self._fit_combo, 3, 1, 1, 2)
+        panel.add_layout(grid)
+        panel.add_widget(h_separator())
+
+        self._save_params_check = QCheckBox("写入 MAT 的 Params 字段")
+        self._save_params_check.setChecked(DEFAULT_SAVE_PARAMS)
+        self._save_params_check.setToolTip("仅作复现记录，后续分析不依赖它")
+        panel.add_widget(self._save_params_check)
+
+    def _build_output_panel(self, panel: Panel) -> None:
+        self._mat_row = FileRow(
+            mode="save",
+            placeholder="留空则按分析时长自动命名",
+            title="指定 MAT 输出路径",
+            name_filter="MAT 文件 (*.mat)",
+        )
+        self._mat_row.changed.connect(
+            lambda _text: self._update_output_placeholders()
+        )
+        panel.add_widget(field_label("MAT 输出（可选）", fixed=False))
+        panel.add_widget(self._mat_row)
+        self._mat_hint = ElidedLabel()
+        set_hint(self._mat_hint, "留空 → 自动命名", "hint")
+        panel.add_widget(self._mat_hint)
+        panel.add_widget(h_separator())
+
+        self._figure_row = FileRow(
+            mode="dir",
+            placeholder="留空则放在输出目录下的 Figures_Preprocessing",
+            title="选择图片输出目录",
+        )
+        self._figure_row.changed.connect(
+            lambda _text: self._update_output_placeholders()
+        )
+        panel.add_widget(field_label("图片目录（可选）", fixed=False))
+        panel.add_widget(self._figure_row)
+        self._figure_hint = ElidedLabel()
+        set_hint(
+            self._figure_hint,
+            f"留空 → 输出目录下的 {PREPROCESSING_FIGURE_DIR}",
+            "hint",
+        )
+        panel.add_widget(self._figure_hint)
+        panel.add_widget(h_separator())
+
         self._format_combo = QComboBox()
         self._format_combo.setFixedHeight(METRICS["ctrl_h"])
         for text in ("png", "eps", "both"):
@@ -696,48 +1033,54 @@ class Stage1Panel(PipelinePanel):
             2, "同时输出 png 与 eps", Qt.ItemDataRole.ToolTipRole
         )
 
-        grid = _form_grid()
-        grid.addWidget(field_label("分析时长"), 0, 0)
-        grid.addWidget(self._total_spin, 0, 1)
-        grid.addWidget(unit_label("min"), 0, 2)
-        grid.addWidget(field_label("降采样因子"), 0, 4)
-        grid.addWidget(self._combine_spin, 0, 5)
-
-        grid.addWidget(field_label("平滑点数"), 1, 0)
-        grid.addWidget(self._smooth_spin, 1, 1)
-        grid.addWidget(field_label("对照拟合"), 1, 4)
-        grid.addWidget(self._fit_combo, 1, 5)
-
-        grid.addWidget(field_label("图片格式"), 2, 0)
-        grid.addWidget(self._format_combo, 2, 1, 1, 5)
-        panel.add_layout(grid)
-        panel.add_widget(h_separator())
-
-        self._save_params_check = QCheckBox("写入 MAT 的 Params 字段")
-        self._save_params_check.setChecked(DEFAULT_SAVE_PARAMS)
-        self._save_params_check.setToolTip("仅作复现记录，后续分析不依赖它")
-        panel.add_widget(self._save_params_check)
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(8)
+        row.addWidget(field_label("图片格式"))
+        row.addWidget(self._format_combo, 1)
+        panel.add_layout(row)
 
     # ---- 交互 ----
-    def _on_input_changed(self, text: str) -> None:
-        text = text.strip()
-        if not text:
-            set_hint(self._input_meta, "未选择目录", "hint")
-        else:
-            count = count_ppd_files(text)
-            if count:
-                set_hint(self._input_meta, f"已找到 {count} 个 .ppd", "ok")
-            elif not Path(text).is_dir():
-                set_hint(self._input_meta, "路径不存在", "error")
-            else:
-                set_hint(self._input_meta, "目录内没有 .ppd", "warn")
-        self._update_mat_placeholder()
+    def _on_input_changed(self) -> None:
+        self._update_output_placeholders()
 
-    def _update_mat_placeholder(self) -> None:
+    def _output_base_dir(self) -> Path | None:
+        """输出基准目录：上次输出目录优先，其次首个输入所在目录。"""
+        remembered = self._settings.value(
+            f"{self.SETTINGS_PREFIX}/last_output_dir", "", type=str
+        )
+        if remembered and Path(remembered).is_dir():
+            return Path(remembered)
+        files = self._input_selector.files()
+        return files[0].parent if files else None
+
+    def _update_output_placeholders(self) -> None:
+        base = self._output_base_dir()
         name = default_mat_name(self._total_spin.value())
-        directory = self._input_row.text().strip()
-        suggestion = str(Path(directory) / name) if directory else name
+        data_text = self._mat_row.text().strip()
+        explicit: Path | None = None
+        if data_text:
+            explicit = Path(data_text).expanduser()
+            if base is not None and not explicit.is_absolute():
+                explicit = base / explicit
+
+        # 显式填了 MAT 路径时，图片默认放在它旁边；否则跟随基准目录。
+        image_base = explicit.parent if explicit is not None else base
+        suggestion = (
+            str(explicit)
+            if explicit is not None
+            else (str(base / name) if base else name)
+        )
         self._mat_row.setPlaceholderText(f"留空 → {suggestion}")
+        set_hint(self._mat_hint, f"留空 → {suggestion}", "hint")
+
+        figure_default = (
+            image_base / PREPROCESSING_FIGURE_DIR
+            if image_base is not None
+            else Path(PREPROCESSING_FIGURE_DIR)
+        )
+        self._figure_row.setPlaceholderText(f"留空 → {figure_default}")
+        set_hint(self._figure_hint, f"留空 → {figure_default}", "hint")
 
     def _reset_params(self) -> None:
         self._total_spin.setValue(DEFAULT_TOTAL_MINUTES)
@@ -748,56 +1091,64 @@ class Stage1Panel(PipelinePanel):
         )
         self._format_combo.setCurrentIndex(0)
         self._save_params_check.setChecked(DEFAULT_SAVE_PARAMS)
-        self._update_mat_placeholder()
+        self._update_output_placeholders()
 
     # ---- 运行 ----
     def pick_input(self) -> None:
-        self._input_row.browse()
+        self._input_selector.browse_files()
 
     def _build_task(self) -> Task | None:
-        input_dir = self._input_row.text()
-        if not input_dir:
-            selected = QFileDialog.getExistingDirectory(
-                self, "选择包含 PPD 文件的文件夹"
-            )
-            if not selected:
-                return None
-            self._input_row.setText(selected)
-            input_dir = selected
-
-        path = Path(input_dir)
-        if not path.is_dir():
-            raise ValueError(f"找不到文件夹：{path}")
-        if count_ppd_files(path) == 0:
-            raise ValueError(f"该目录下没有 .ppd 文件：{path}")
+        files = self._input_selector.files()
+        if not files:
+            raise ValueError("请先添加要处理的 .ppd 文件")
 
         total_minutes = float(self._total_spin.value())
         combine_every_n = int(self._combine_spin.value())
         smooth_span = int(self._smooth_spin.value())
         fit_method = str(self._fit_combo.currentData())
         formats = formats_from_choice(str(self._format_combo.currentData()))
-        output_mat = self._mat_row.text() or None
         save_params = self._save_params_check.isChecked()
+
+        base = self._output_base_dir() or files[0].parent
+        output_mat = self._resolve_path(self._mat_row.text(), base)
+        if output_mat is None:
+            output_mat = base / default_mat_name(total_minutes)
+        else:
+            if output_mat.suffix.lower() != MAT_SUFFIX:
+                output_mat = output_mat.with_name(output_mat.name + MAT_SUFFIX)
+            # 显式填写的数据路径优先决定输出基准，图片默认落在它旁边。
+            base = output_mat.parent
+
+        figure_path = self._resolve_path(self._figure_row.text(), base)
+        if figure_path is None:
+            figure_path = base / PREPROCESSING_FIGURE_DIR
+
+        if not self._ask_overwrite([output_mat], figure_path):
+            return None
+
         self._run_total_minutes = total_minutes
+        curve_colors = dict(self._colors.values())
 
         def task() -> dict:
             # 启动前把控件值保存在闭包中，避免后台运行期间读取界面状态。
             return run_stage1(
-                input_dir=path,
+                input_files=[str(item) for item in files],
                 total_minutes=total_minutes,
                 combine_every_n=combine_every_n,
                 smooth_span=smooth_span,
                 fit_method=fit_method,
                 figure_formats=formats,
                 output_mat=output_mat,
+                figure_dir=figure_path,
                 save_params=save_params,
+                curve_colors=curve_colors,
                 reporter=self._runner.reporter,
                 cancel_event=self._runner.cancel_event,
             )
 
         return task
 
-    def _render_preview(self, index: int) -> None:
+    def _render_preview(self, index: int, keep_view: bool = False) -> None:
         if self._result is None:
             return
         data = self._result.get("data") or {}
@@ -811,16 +1162,41 @@ class Stage1Panel(PipelinePanel):
             fitted_isos=data["fitted_isos"][index],
             dff=data["dff"][index],
         )
+        window = self._preview.current_window() if keep_view else None
         figure = build_preprocessing_figure(
-            filenames[index], trace, self._run_total_minutes
+            filenames[index],
+            trace,
+            self._run_total_minutes,
+            curve_colors=self._colors.values(),
         )
-        self._preview.set_figure(figure)
+        self._preview.set_figure(figure, zoomable=True)
+        if window is not None:
+            self._preview.restore_window(*window)
 
     # ---- 设置 ----
     def _load_settings(self) -> None:
         settings = self._settings
-        self._input_row.setText(str(settings.value("stage1/input_dir", "") or ""))
+        sources: list[str] = []
+        if settings.contains("stage1/input_files"):
+            raw = settings.value("stage1/input_files", "")
+            if isinstance(raw, str) and raw.strip():
+                try:
+                    payload = json.loads(raw)
+                except (TypeError, ValueError):
+                    payload = []
+                if isinstance(payload, list):
+                    sources = [str(item) for item in payload]
+        else:
+            # 旧版本只记了一个目录，升级后仍能带出上次的数据。
+            legacy = str(settings.value("stage1/input_dir", "") or "").strip()
+            if legacy:
+                sources = [legacy]
+        self._input_selector.set_sources(sources)
+
         self._mat_row.setText(str(settings.value("stage1/output_mat", "") or ""))
+        self._figure_row.setText(
+            str(settings.value("stage1/figure_dir", "") or "")
+        )
         self._total_spin.setValue(
             settings.value("stage1/total_minutes", DEFAULT_TOTAL_MINUTES, type=float)
         )
@@ -847,30 +1223,71 @@ class Stage1Panel(PipelinePanel):
         self._save_params_check.setChecked(
             settings.value("stage1/save_params", DEFAULT_SAVE_PARAMS, type=bool)
         )
-        self._on_input_changed(self._input_row.text())
-        self._restore_log_state()
+        self._update_output_placeholders()
+        super()._load_settings()
 
     def _save_settings(self) -> None:
         settings = self._settings
-        settings.setValue("stage1/input_dir", self._input_row.text())
+        settings.setValue(
+            "stage1/input_files",
+            json.dumps(
+                [str(item) for item in self._input_selector.files()],
+                ensure_ascii=False,
+            ),
+        )
         settings.setValue("stage1/output_mat", self._mat_row.text())
+        settings.setValue("stage1/figure_dir", self._figure_row.text())
         settings.setValue("stage1/total_minutes", self._total_spin.value())
         settings.setValue("stage1/combine_every_n", self._combine_spin.value())
         settings.setValue("stage1/smooth_span", self._smooth_spin.value())
         settings.setValue("stage1/fit_method", self._fit_combo.currentData())
         settings.setValue("stage1/figure_format", self._format_combo.currentData())
         settings.setValue("stage1/save_params", self._save_params_check.isChecked())
+        super()._save_settings()
 
 
 class Stage2Panel(PipelinePanel):
-    """第二段：分段 AUC 分析。"""
+    """第二段：分段 AUC、均值、峰值与峰数量分析。"""
 
-    CAPTION = "MAT → 时间段 → 逐文件 AUC 图、汇总图与 Excel"
+    CAPTION = "MAT → 时间段 → AUC / 均值 / 峰值与 Excel"
     RUN_LABEL = "开始分析"
-    PREVIEW_PLACEHOLDER = "尚未生成结果。运行后在此预览分段 AUC 图与汇总图。"
+    PREVIEW_PLACEHOLDER = "尚未生成结果。运行后在此预览分段 AUC 图。"
+    PREVIEW_CLASS = ZoomableFigurePreview
+    SHOW_RESULT_TABLE = True
+    SETTINGS_PREFIX = "stage2"
+    COLOR_GROUPS = (
+        ColorGroup(
+            key="curves",
+            title="曲线颜色",
+            labels=("dF/F 曲线", "零线", "段间分界线"),
+            keys=("full_line", "zero_line", "separator"),
+            defaults=tuple(
+                DEFAULT_STAGE2_CURVE_COLORS[key]
+                for key in ("full_line", "zero_line", "separator")
+            ),
+        ),
+        ColorGroup(
+            key="metrics",
+            title="AUC 指标颜色",
+            labels=("AUC 标注", "均值标注", "峰值标注", "峰数量标注"),
+            keys=("auc_text", "mean_text", "peak_text", "count_text"),
+            defaults=tuple(
+                DEFAULT_STAGE2_METRIC_COLORS[key]
+                for key in ("auc_text", "mean_text", "peak_text", "count_text")
+            ),
+        ),
+        ColorGroup(
+            key="fill_colors",
+            title="AUC 面积填充（按段）",
+            defaults=DEFAULT_SEGMENT_FILL_COLORS,
+            dynamic=True,
+        ),
+    )
 
     def _build_input_panel(self, panel: Panel) -> None:
         self._mat_meta = panel.add_meta("未选择 MAT")
+
+        self._mat_records = MatRecordingList()
 
         self._mat_row = FileRow(
             mode="open",
@@ -881,8 +1298,93 @@ class Stage2Panel(PipelinePanel):
         self._mat_row.changed.connect(self._on_mat_changed)
         panel.add_widget(field_label("MAT 文件", fixed=False))
         panel.add_widget(self._mat_row)
-        panel.add_widget(h_separator())
+        panel.add_widget(self._mat_records)
 
+    def _build_middle_panels(self, stack: QVBoxLayout) -> None:
+        """第二段在输入与输出之间放时间段表格与独立的分析参数面板。"""
+        self._segment_panel = Panel("时间段（秒，左闭右开）")
+        self._build_param_panel(self._segment_panel)
+        stack.addWidget(self._segment_panel)
+
+        self._analysis_panel = Panel("分析参数")
+        self._build_analysis_panel(self._analysis_panel)
+        stack.addWidget(self._analysis_panel)
+
+        self._param_panel = self._segment_panel
+        self._form_panels.extend([self._segment_panel, self._analysis_panel])
+
+    def _build_param_panel(self, panel: Panel) -> None:
+        self._segment_table = SegmentTable()
+        self._segment_table.changed.connect(self._on_segments_changed)
+        panel.add_header_widget(self._segment_table.toolbar)
+        panel.add_widget(self._segment_table, 1)
+
+    def _build_analysis_panel(self, panel: Panel) -> None:
+        self._show_mean_check = QCheckBox("是否显示平均值")
+        self._show_mean_check.setChecked(DEFAULT_SHOW_MEAN)
+        self._show_mean_check.setToolTip(
+            "在每段上方标注该段 dF/F 的平均值；窄段空间不足时不显示"
+        )
+        panel.add_widget(self._show_mean_check)
+
+        self._show_peak_check = QCheckBox("是否显示峰值")
+        self._show_peak_check.setChecked(DEFAULT_SHOW_PEAK)
+        self._show_peak_check.setToolTip(
+            "在每段上方标注该段 dF/F 的峰值；取消勾选时峰值与峰数量一并隐藏，\n"
+            "Excel 与结果表中的数值不受影响"
+        )
+        panel.add_widget(self._show_peak_check)
+
+        self._display_hint = QLabel()
+        self._display_hint.setWordWrap(True)
+        set_hint(
+            self._display_hint,
+            "显示开关只影响图中的标注；Excel 与结果表的数值始终完整",
+        )
+        panel.add_widget(self._display_hint)
+
+        self._count_check = QCheckBox("峰数量（≥ 阈值）")
+        self._count_check.setChecked(DEFAULT_COUNT_PEAKS)
+        self._count_check.setToolTip(
+            "统计各时间段内峰值不低于阈值的峰个数；不勾选则不输出该指标"
+        )
+
+        self._peak_spin = QDoubleSpinBox()
+        self._peak_spin.setRange(-1000.0, 1000.0)
+        self._peak_spin.setDecimals(2)
+        self._peak_spin.setSingleStep(0.5)
+        self._peak_spin.setFixedHeight(METRICS["ctrl_h"])
+        self._peak_spin.setSuffix(" %")
+        self._peak_spin.setValue(DEFAULT_PEAK_THRESHOLD)
+        self._peak_spin.setEnabled(DEFAULT_COUNT_PEAKS)
+        self._peak_spin.setToolTip(
+            "峰数量阈值，单位 dF/F (%)：峰值大于等于该值时计入峰数量。\n"
+            "峰指严格高于左右相邻样本的局部极大值，首尾样本不计"
+        )
+        self._count_check.toggled.connect(self._peak_spin.setEnabled)
+
+        count_row = QHBoxLayout()
+        count_row.setContentsMargins(0, 0, 0, 0)
+        count_row.setSpacing(8)
+        count_row.addWidget(self._count_check)
+        count_row.addWidget(self._peak_spin)
+        count_row.addStretch(1)
+        panel.add_layout(count_row)
+
+        self._output_hint = QLabel()
+        self._output_hint.setWordWrap(True)
+        set_hint(
+            self._output_hint,
+            "勾选峰数量后，Excel 增加 PeakCount 表，结果表同步显示；"
+            "图中还须勾选「是否显示峰值」",
+        )
+        panel.add_widget(self._output_hint)
+
+        # 勾选状态变化时立即重画预览，无需重新运行。
+        self._show_mean_check.toggled.connect(self._on_annotation_toggled)
+        self._show_peak_check.toggled.connect(self._on_annotation_toggled)
+
+    def _build_output_panel(self, panel: Panel) -> None:
         self._excel_row = FileRow(
             mode="save",
             placeholder="留空则输出到 MAT 同目录",
@@ -890,21 +1392,32 @@ class Stage2Panel(PipelinePanel):
             name_filter="Excel 文件 (*.xlsx)",
         )
         self._excel_row.changed.connect(
-            lambda _text: self._update_excel_placeholder()
+            lambda _text: self._update_output_placeholders()
         )
         panel.add_widget(field_label("Excel 输出（可选）", fixed=False))
         panel.add_widget(self._excel_row)
-        self._excel_hint = QLabel()
+        self._excel_hint = ElidedLabel()
         set_hint(self._excel_hint, "留空 → MAT 同目录的 AUC_Results.xlsx", "hint")
         panel.add_widget(self._excel_hint)
+        panel.add_widget(h_separator())
 
-    def _build_param_panel(self, panel: Panel) -> None:
-        panel.set_title("时间段（秒，左闭右开）")
-
-        self._segment_table = SegmentTable()
-        self._segment_table.changed.connect(self._on_segments_changed)
-        panel.add_header_widget(self._segment_table.toolbar)
-        panel.add_widget(self._segment_table, 1)
+        self._figure_row = FileRow(
+            mode="dir",
+            placeholder="留空则放在输出目录下的 Figures_AUC_Analysis",
+            title="选择图片输出目录",
+        )
+        self._figure_row.changed.connect(
+            lambda _text: self._update_output_placeholders()
+        )
+        panel.add_widget(field_label("图片目录（可选）", fixed=False))
+        panel.add_widget(self._figure_row)
+        self._figure_hint = ElidedLabel()
+        set_hint(
+            self._figure_hint,
+            f"留空 → 输出目录下的 {AUC_FIGURE_DIR}",
+            "hint",
+        )
+        panel.add_widget(self._figure_hint)
         panel.add_widget(h_separator())
 
         self._format_combo = QComboBox()
@@ -915,17 +1428,20 @@ class Stage2Panel(PipelinePanel):
             "png 位图，便于查看与幻灯片；eps 矢量图，适合投稿；both 同时输出"
         )
 
-        self._summary_check = QCheckBox("保存汇总图")
-        self._summary_check.setChecked(DEFAULT_SAVE_SUMMARY)
-        self._summary_check.setToolTip("各时间段平均 AUC 的柱状图，误差线为 SEM")
+        format_row = QHBoxLayout()
+        format_row.setContentsMargins(0, 0, 0, 0)
+        format_row.setSpacing(8)
+        format_row.addWidget(field_label("图片格式"))
+        format_row.addWidget(self._format_combo, 1)
+        panel.add_layout(format_row)
 
-        row = QHBoxLayout()
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(8)
-        row.addWidget(field_label("图片格式"))
-        row.addWidget(self._format_combo, 1)
-        row.addWidget(self._summary_check)
-        panel.add_layout(row)
+        self._annotate_check = QCheckBox("图中标注指标")
+        self._annotate_check.setChecked(DEFAULT_ANNOTATE_METRICS)
+        self._annotate_check.setToolTip(
+            "总开关：在每段上方标注 AUC 与指标。\n"
+            "关闭后只标注 AUC；平均值、峰值是否显示由「分析参数」控制"
+        )
+        panel.add_widget(self._annotate_check)
 
     # ---- 交互 ----
     def set_mat_file(self, path: str | Path) -> None:
@@ -943,17 +1459,71 @@ class Stage2Panel(PipelinePanel):
                 set_hint(self._mat_meta, f"{path.name} · {size_mb:.1f} MB", "ok")
             else:
                 set_hint(self._mat_meta, "文件不存在", "error")
-        self._update_excel_placeholder()
+        self._mat_records.set_path(text)
+        self._update_output_placeholders()
 
-    def _update_excel_placeholder(self) -> None:
+    def _output_base_dir(self) -> Path | None:
+        """输出基准目录：上次输出目录优先，其次 MAT 所在目录。"""
+        remembered = self._settings.value(
+            f"{self.SETTINGS_PREFIX}/last_output_dir", "", type=str
+        )
+        if remembered and Path(remembered).is_dir():
+            return Path(remembered)
         mat_text = self._mat_row.text().strip()
-        name = default_excel_path(mat_text or ".").name
-        suggestion = str(Path(mat_text).parent / name) if mat_text else name
+        if mat_text:
+            return Path(mat_text).expanduser().parent
+        return None
+
+    def _update_output_placeholders(self) -> None:
+        base = self._output_base_dir()
+        name = default_excel_path(self._mat_row.text().strip() or ".").name
+        data_text = self._excel_row.text().strip()
+        explicit: Path | None = None
+        if data_text:
+            explicit = Path(data_text).expanduser()
+            if base is not None and not explicit.is_absolute():
+                explicit = base / explicit
+
+        image_base = explicit.parent if explicit is not None else base
+        suggestion = (
+            str(explicit)
+            if explicit is not None
+            else (str(base / name) if base else name)
+        )
         self._excel_row.setPlaceholderText(f"留空 → {suggestion}")
+        set_hint(self._excel_hint, f"留空 → {suggestion}", "hint")
+
+        figure_default = (
+            image_base / AUC_FIGURE_DIR
+            if image_base is not None
+            else Path(AUC_FIGURE_DIR)
+        )
+        self._figure_row.setPlaceholderText(f"留空 → {figure_default}")
+        set_hint(self._figure_hint, f"留空 → {figure_default}", "hint")
+
+    def _on_annotation_toggled(self) -> None:
+        """均值 / 峰值显示开关变化后按内存数据重画当前预览。"""
+        if self._result is None:
+            return
+        index = self._preview_combo.currentIndex()
+        if index >= 0:
+            self._render_preview(index, keep_view=True)
 
     def _on_segments_changed(self) -> None:
         """仅保存合法分段；编辑中途的暂时错误不覆盖上次有效设置。"""
         self._save_segments()
+        self._sync_fill_labels()
+
+    def _sync_fill_labels(self) -> None:
+        """分段数量变化时同步填充颜色行；表格暂时非法时保留现有行。"""
+        try:
+            _, names = self._segment_table.read()
+        except ValueError:
+            return
+        labels = [
+            f"第 {index + 1} 段 · {name}" for index, name in enumerate(names)
+        ]
+        self._colors.set_list_labels("fill_colors", labels)
 
     def _save_segments(self) -> None:
         try:
@@ -971,27 +1541,47 @@ class Stage2Panel(PipelinePanel):
         self._mat_row.browse()
 
     def _build_task(self) -> Task | None:
-        mat_file = self._mat_row.text()
+        mat_file = self._mat_row.text().strip()
         if not mat_file:
-            selected, _ = QFileDialog.getOpenFileName(
-                self,
-                "选择第一段生成的 MAT 文件",
-                "",
-                "MAT 文件 (*.mat);;所有文件 (*)",
-            )
-            if not selected:
-                return None
-            self._mat_row.setText(selected)
-            mat_file = selected
-
-        mat_path = Path(mat_file)
+            raise ValueError("请先选择第一段生成的 MAT 文件")
+        mat_path = Path(mat_file).expanduser()
         if not mat_path.is_file():
             raise ValueError(f"找不到 MAT 文件：{mat_path}")
 
         segments, names = self._segment_table.read()
         formats = formats_from_choice(str(self._format_combo.currentData()))
-        excel_path = self._excel_row.text() or None
-        save_summary = self._summary_check.isChecked()
+        annotate_metrics = self._annotate_check.isChecked()
+        show_mean = self._show_mean_check.isChecked()
+        show_peak = self._show_peak_check.isChecked()
+        peak_threshold = (
+            float(self._peak_spin.value()) if self._count_check.isChecked() else None
+        )
+
+        base = self._output_base_dir() or mat_path.parent
+        excel_path = self._resolve_path(self._excel_row.text(), base)
+        if excel_path is None:
+            excel_path = base / default_excel_path(mat_path).name
+        else:
+            if excel_path.suffix.lower() != EXCEL_SUFFIX:
+                excel_path = excel_path.with_name(excel_path.name + EXCEL_SUFFIX)
+            # 显式填写的数据路径优先决定输出基准，图片默认落在它旁边。
+            base = excel_path.parent
+
+        figure_path = self._resolve_path(self._figure_row.text(), base)
+        if figure_path is None:
+            figure_path = base / AUC_FIGURE_DIR
+
+        if not self._ask_overwrite([excel_path], figure_path):
+            return None
+
+        color_values = dict(self._colors.values())
+        curve_colors = {
+            key: color_values[key] for key in DEFAULT_STAGE2_CURVE_COLORS
+        }
+        metric_colors = {
+            key: color_values[key] for key in DEFAULT_STAGE2_METRIC_COLORS
+        }
+        fill_colors = self._colors.list_values("fill_colors")
 
         def task() -> dict:
             # 分段与路径已读取完毕，工作线程只负责调用管线。
@@ -1001,46 +1591,78 @@ class Stage2Panel(PipelinePanel):
                 names=names,
                 excel_path=excel_path,
                 figure_formats=formats,
-                save_summary=save_summary,
-                show=False,
+                figure_dir=figure_path,
+                peak_threshold=peak_threshold,
+                annotate_metrics=annotate_metrics,
+                show_mean=show_mean,
+                show_peak=show_peak,
+                curve_colors=curve_colors,
+                metric_colors=metric_colors,
+                fill_colors=fill_colors,
                 reporter=self._runner.reporter,
                 cancel_event=self._runner.cancel_event,
             )
 
         return task
 
-    def _preview_labels_for(self, result: dict) -> list[str]:
-        labels = super()._preview_labels_for(result)
-        if result.get("summary"):
-            labels.append("汇总图：各段平均 AUC")
-        return labels
-
-    def _render_preview(self, index: int) -> None:
-        """文件图按内存信号重建；汇总图对应最后一个预览索引。"""
+    def _render_preview(self, index: int, keep_view: bool = False) -> None:
+        """按内存数据重建当前文件的 AUC 图。"""
         if self._result is None:
             return
         data = self._result.get("data") or {}
         filenames = data.get("analyzed_files") or []
         if index < len(filenames):
+            window = self._preview.current_window() if keep_view else None
+            color_values = self._colors.values()
             _, figure = build_auc_figure(
                 filenames[index],
                 data["time_axis"][index],
                 data["dff"][index],
                 self._result.get("segments") or list(DEFAULT_SEGMENTS),
+                peak_threshold=self._result.get("peak_threshold"),
+                annotate_metrics=bool(
+                    self._result.get("annotate_metrics", DEFAULT_ANNOTATE_METRICS)
+                ),
+                show_mean=self._show_mean_check.isChecked(),
+                show_peak=self._show_peak_check.isChecked(),
+                curve_colors={
+                    key: color_values[key] for key in DEFAULT_STAGE2_CURVE_COLORS
+                },
+                metric_colors={
+                    key: color_values[key] for key in DEFAULT_STAGE2_METRIC_COLORS
+                },
+                fill_colors=self._colors.list_values("fill_colors"),
             )
-            self._preview.set_figure(figure)
-        elif index == len(filenames):
-            figure = build_summary_figure(
-                self._result["auc"],
-                self._result.get("names") or list(DEFAULT_SEGMENT_NAMES),
-            )
-            self._preview.set_figure(figure)
+            self._preview.set_figure(figure, zoomable=True)
+            if window is not None:
+                self._preview.restore_window(*window)
+
+    def _populate_preview(self, result: dict) -> None:
+        """先同步按段的填充颜色行，再按返回顺序填充预览项。"""
+        self._sync_fill_labels()
+        super()._populate_preview(result)
+
+    def _populate_result_table(self, result: dict) -> None:
+        """把管线返回的矩阵写入结果表，空结果恢复占位提示。"""
+        self._result_table.set_result(
+            filenames=result.get("filenames") or [],
+            names=result.get("names") or [],
+            auc=result.get("auc"),
+            mean=result.get("mean"),
+            peak=result.get("peak"),
+            peak_count=result.get("peak_count"),
+        )
 
     # ---- 设置 ----
     def _load_settings(self) -> None:
         settings = self._settings
         self._mat_row.setText(str(settings.value("stage2/mat_file", "") or ""))
-        self._excel_row.setText(str(settings.value("stage2/excel_path", "") or ""))
+        self._excel_row.setText(
+            str(settings.value("stage2/excel_path", "") or "")
+        )
+        self._figure_row.setText(
+            str(settings.value("stage2/figure_dir", "") or "")
+        )
 
         payload_raw = settings.value("stage2/segments", "")
         if isinstance(payload_raw, str) and payload_raw.strip():
@@ -1064,19 +1686,48 @@ class Stage2Panel(PipelinePanel):
         )
         if format_index >= 0:
             self._format_combo.setCurrentIndex(format_index)
-        self._summary_check.setChecked(
-            settings.value("stage2/save_summary", DEFAULT_SAVE_SUMMARY, type=bool)
+        self._annotate_check.setChecked(
+            settings.value(
+                "stage2/annotate_metrics", DEFAULT_ANNOTATE_METRICS, type=bool
+            )
+        )
+        self._count_check.setChecked(
+            settings.value("stage2/count_peaks", DEFAULT_COUNT_PEAKS, type=bool)
+        )
+        self._peak_spin.setValue(
+            settings.value(
+                "stage2/peak_threshold", DEFAULT_PEAK_THRESHOLD, type=float
+            )
+        )
+        self._show_mean_check.setChecked(
+            settings.value("stage2/show_mean", DEFAULT_SHOW_MEAN, type=bool)
+        )
+        self._show_peak_check.setChecked(
+            settings.value("stage2/show_peak", DEFAULT_SHOW_PEAK, type=bool)
         )
         self._on_mat_changed(self._mat_row.text())
-        self._restore_log_state()
+        self._sync_fill_labels()
+        super()._load_settings()
 
     def _save_settings(self) -> None:
         settings = self._settings
         settings.setValue("stage2/mat_file", self._mat_row.text())
         settings.setValue("stage2/excel_path", self._excel_row.text())
+        settings.setValue("stage2/figure_dir", self._figure_row.text())
         settings.setValue("stage2/figure_format", self._format_combo.currentData())
-        settings.setValue("stage2/save_summary", self._summary_check.isChecked())
+        settings.setValue(
+            "stage2/annotate_metrics", self._annotate_check.isChecked()
+        )
+        settings.setValue("stage2/count_peaks", self._count_check.isChecked())
+        settings.setValue("stage2/peak_threshold", self._peak_spin.value())
+        settings.setValue(
+            "stage2/show_mean", self._show_mean_check.isChecked()
+        )
+        settings.setValue(
+            "stage2/show_peak", self._show_peak_check.isChecked()
+        )
         self._save_segments()
+        super()._save_settings()
 
 
 __all__ = ["PipelinePanel", "RunBar", "Stage1Panel", "Stage2Panel"]

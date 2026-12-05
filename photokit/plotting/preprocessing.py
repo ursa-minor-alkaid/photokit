@@ -8,23 +8,25 @@
 
 GUI 可以直接取 Figure 嵌入画布，命令行仍走保存流程。
 
-样式统一固定在本模块的常量里，不通过函数参数暴露：绘图外观不属于
-分析结果，开放调节只会增加使用者需要理解的概念。要换风格改这里。
+颜色由调用方按 `photokit.config.defaults` 的默认值给出，可在界面上
+修改；线宽、图例位置与版式仍固定在本模块的常量里。
 """
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Sequence
+from typing import Mapping, Sequence
 
 import matplotlib.pyplot as plt
 from matplotlib.figure import Figure
 
+from photokit.config.defaults import DEFAULT_STAGE1_CURVE_COLORS
 from photokit.plotting.style import hide_top_right_spines, save_figure
 from photokit.processing.preprocessing import PreprocessedTrace
+from photokit.utils.colors import normalize_color_mapping
 from photokit.utils.formatting import format_minutes
 
-# ---- 统一样式（不开放调节）------------------------------------------------
+# ---- 固定版式（不开放调节）------------------------------------------------
 FIGURE_SIZE = (12.0, 8.0)
 SUBPLOT_MARGINS = {
     "left": 0.08,
@@ -33,13 +35,9 @@ SUBPLOT_MARGINS = {
     "bottom": 0.08,
     "hspace": 0.30,
 }
-GCAMP_COLOR = (0.0, 0.75, 0.20)
 GCAMP_WIDTH = 1.0
-ISOSBESTIC_COLOR = (0.0, 0.15, 0.85)
 ISOSBESTIC_WIDTH = 0.5
-FITTED_ISOS_COLOR = (0.0, 0.70, 0.75)
 FITTED_ISOS_WIDTH = 1.0
-DFF_COLOR = (0.10, 0.65, 0.25)
 DFF_WIDTH = 1.5
 ZERO_LINE_WIDTH = 0.8
 LEGEND_LOCATION = "best"
@@ -50,6 +48,7 @@ def build_preprocessing_figure(
     filename: str,
     trace: PreprocessedTrace,
     total_minutes: float,
+    curve_colors: Mapping[str, str] | None = None,
 ) -> Figure:
     """构造单只动物的原始信号与 dF/F 双联图。
 
@@ -57,10 +56,14 @@ def build_preprocessing_figure(
         filename: 原始 PPD 文件名，用于标题。
         trace: 预处理结果。
         total_minutes: 分析时长，用于设置横轴范围。
+        curve_colors: 曲线颜色，键为 ``gcamp`` / ``isosbestic`` /
+            ``fitted_isos`` / ``dff`` / ``zero_line``；缺失或非法时回落
+            默认值。
 
     Returns:
         未保存的 Matplotlib Figure，由调用方负责保存或关闭。
     """
+    colors = normalize_color_mapping(curve_colors, DEFAULT_STAGE1_CURVE_COLORS)
     time_seconds = trace.time_seconds
     # 上图画原始电压与对照拟合，下图只展示最终 dF/F，避免混淆处理阶段。
     fig, (ax1, ax2) = plt.subplots(2, 1, figsize=FIGURE_SIZE, dpi=100)
@@ -69,21 +72,21 @@ def build_preprocessing_figure(
     ax1.plot(
         time_seconds,
         trace.gcamp,
-        color=GCAMP_COLOR,
+        color=colors["gcamp"],
         linewidth=GCAMP_WIDTH,
         label="GCaMP (470)",
     )
     ax1.plot(
         time_seconds,
         trace.isosbestic,
-        color=ISOSBESTIC_COLOR,
+        color=colors["isosbestic"],
         linewidth=ISOSBESTIC_WIDTH,
         label="Isosbestic (415)",
     )
     ax1.plot(
         time_seconds,
         trace.fitted_isos,
-        color=FITTED_ISOS_COLOR,
+        color=colors["fitted_isos"],
         linewidth=FITTED_ISOS_WIDTH,
         label="Fitted Isos",
     )
@@ -93,8 +96,18 @@ def build_preprocessing_figure(
     ax1.legend(loc=LEGEND_LOCATION)
     hide_top_right_spines(ax1)
 
-    ax2.plot(time_seconds, trace.dff, color=DFF_COLOR, linewidth=DFF_WIDTH)
-    ax2.axhline(0.0, color="k", linestyle=":", linewidth=ZERO_LINE_WIDTH)
+    ax2.plot(
+        time_seconds,
+        trace.dff,
+        color=colors["dff"],
+        linewidth=DFF_WIDTH,
+    )
+    ax2.axhline(
+        0.0,
+        color=colors["zero_line"],
+        linestyle=":",
+        linewidth=ZERO_LINE_WIDTH,
+    )
     ax2.set_title(
         f"dF/F (%) - Total {format_minutes(total_minutes)} min",
         fontsize=11,
@@ -113,13 +126,16 @@ def plot_preprocessing_figure(
     total_minutes: float,
     figure_dir: str | Path,
     formats: Sequence[str],
+    curve_colors: Mapping[str, str] | None = None,
 ) -> list[Path]:
     """绘制并保存单只动物的预处理图。
 
     Returns:
         实际生成的图片路径列表。
     """
-    fig = build_preprocessing_figure(filename, trace, total_minutes)
+    fig = build_preprocessing_figure(
+        filename, trace, total_minutes, curve_colors=curve_colors
+    )
     base = Path(figure_dir) / f"{Path(filename).stem}_Preprocess"
     saved = save_figure(fig, base, formats)
     plt.close(fig)

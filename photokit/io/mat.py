@@ -196,3 +196,19 @@ def load_session_mat(mat_path: str | Path) -> dict:
         if field in fields:
             result[field] = [_as_vector(item) for item in _to_list(fields[field])]
     return result
+
+
+def load_session_summary(mat_path: str | Path) -> list[tuple[str, float]]:
+    """读取 MAT 中每个录制的名称与时长，用于界面清单展示。
+
+    Args:
+        mat_path: MAT 文件路径。
+
+    Returns:
+        (文件名, 时长秒) 列表；时间轴为空时长度记为 0.0。
+    """
+    data = load_session_mat(mat_path)
+    return [
+        (name, float(time_axis[-1]) if time_axis.size else 0.0)
+        for name, time_axis in zip(data["analyzed_files"], data["time_axis"])
+    ]

@@ -2,7 +2,8 @@
 """第二段命令行入口。
 
 分段通过重复的 ``--segment START,END`` 给出，段名通过重复的 ``--name``
-给出；两者都可省略，省略时使用默认三段与自动段名。
+给出；两者都可省略，省略时使用默认三段与自动段名。峰数量阈值通过
+``--peak-threshold`` 给出，省略时不统计该指标。
 """
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ import argparse
 import sys
 from typing import Sequence
 
-from photokit.config.defaults import DEFAULT_SAVE_SUMMARY
+from photokit.config.defaults import DEFAULT_SHOW_MEAN, DEFAULT_SHOW_PEAK
 from photokit.models import Segment
 from photokit.pipelines.stage2 import run_stage2
 from photokit.utils.files import formats_from_choice
@@ -23,8 +24,10 @@ _EPILOG = """\
   自定义两段
     python -m photokit stage2 --mat-file "D:\\data\\BatchAnalysis_15min_Data.mat" \\
         --segment 0,120 --segment 120,300 --name baseline --name stim
-  不保存汇总图，输出 EPS
-    python -m photokit stage2 --mat-file data.mat --no-summary --figure-format eps
+  统计各时间段中不低于 2% 的峰数量
+    python -m photokit stage2 --mat-file data.mat --peak-threshold 2
+  输出 EPS
+    python -m photokit stage2 --mat-file data.mat --figure-format eps
 """
 
 
@@ -61,7 +64,7 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
     """构造第二段命令行参数解析器。"""
     parser = argparse.ArgumentParser(
         prog=prog,
-        description="第二段：分段 AUC 分析，输出 Excel 与图片",
+        description="第二段：分段 AUC、均值、峰值与峰数量分析，输出 Excel 与图片",
         epilog=_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -87,21 +90,42 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
         help="Excel 输出路径；省略时在 MAT 同目录生成 AUC_Results.xlsx",
     )
     parser.add_argument(
+        "--figure-dir",
+        default=None,
+        help="图片输出目录；省略时放在 MAT 同目录下的 Figures_AUC_Analysis",
+    )
+    parser.add_argument(
         "--figure-format",
         choices=("png", "eps", "both"),
         default=None,
         help="图片格式，默认 png",
     )
     parser.add_argument(
-        "--no-summary",
-        action="store_true",
-        default=not DEFAULT_SAVE_SUMMARY,
-        help="不保存汇总柱状图",
+        "--peak-threshold",
+        type=float,
+        default=None,
+        metavar="Y",
+        help=(
+            "峰数量阈值，单位 dF/F (%%)；统计各时间段内高度不低于该值的"
+            "局部极大值个数，省略时不统计"
+        ),
     )
     parser.add_argument(
-        "--show",
+        "--no-annotate",
         action="store_true",
-        help="弹出汇总柱状图窗口（默认只保存，不弹窗）",
+        help="不在分段图上标注均值、峰值与峰数量，只标注 AUC",
+    )
+    parser.add_argument(
+        "--show-mean",
+        action=argparse.BooleanOptionalAction,
+        default=DEFAULT_SHOW_MEAN,
+        help="在分段图上标注该段平均值，默认开启；--no-show-mean 关闭",
+    )
+    parser.add_argument(
+        "--show-peak",
+        action=argparse.BooleanOptionalAction,
+        default=DEFAULT_SHOW_PEAK,
+        help="在分段图上标注该段峰值与峰数量，默认开启；--no-show-peak 关闭",
     )
     return parser
 
@@ -131,8 +155,11 @@ def cli(argv: Sequence[str] | None = None, prog: str | None = None) -> None:
             names=args.name,
             excel_path=args.excel_path,
             figure_formats=formats,
-            save_summary=not args.no_summary,
-            show=args.show,
+            figure_dir=args.figure_dir,
+            peak_threshold=args.peak_threshold,
+            annotate_metrics=not args.no_annotate,
+            show_mean=args.show_mean,
+            show_peak=args.show_peak,
         )
     except Exception as exc:
         print(f"错误: {exc}", file=sys.stderr)

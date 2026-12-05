@@ -55,7 +55,6 @@ METRICS = {
     "ctrl_h": 24,
     "btn_h": 24,
     "btn_primary_h": 28,
-    "tab_h": 28,
     "table_row_h": 22,
     "table_head_h": 22,
     "left_width": 440,
@@ -63,6 +62,9 @@ METRICS = {
     "status_h": 24,
     "label_w": 84,
     "unit_w": 20,
+    "swatch_w": 22,
+    "swatch_h": 18,
+    "color_edit_w": 92,
 }
 
 FONT_FAMILIES = ["Segoe UI", "Microsoft YaHei UI", "PingFang SC"]
@@ -97,6 +99,7 @@ QLabel#PanelTitle { font-size: 12px; font-weight: 600; color: #26282B; }
 QLabel#PanelMeta { font-size: 11px; color: #5A6058; }
 QLabel#Caption { font-size: 11px; color: #5A6058; }
 QLabel#FieldLabel { font-size: 12px; color: #5A6058; }
+QLabel#SectionLabel { font-size: 11px; font-weight: 600; color: #4A4F48; }
 QLabel#Unit { font-size: 11px; color: #6B7168; }
 QLabel#Hint { font-size: 11px; color: #6B7168; }
 QLabel#HintOk { font-size: 11px; color: #3F7D4E; }
@@ -233,6 +236,42 @@ QComboBox QAbstractItemView::item { min-height: 22px; padding: 0 6px; }
 QCheckBox { spacing: 6px; color: #26282B; }
 QCheckBox::indicator { width: 13px; height: 13px; }
 
+/* ---------- 滑块 ---------- */
+QSlider::groove:horizontal {
+    height: 4px;
+    background: #E1E5DE;
+    border: none;
+    border-radius: 2px;
+}
+QSlider::sub-page:horizontal {
+    background: #8AA38C;
+    border-radius: 2px;
+}
+QSlider::sub-page:horizontal:disabled { background: #E1E5DE; }
+QSlider::handle:horizontal {
+    width: 11px;
+    margin: -5px 0;
+    background: #55745B;
+    border: 1px solid #4A6751;
+    border-radius: 5px;
+}
+QSlider::handle:horizontal:hover { background: #4A6751; }
+QSlider::handle:horizontal:pressed { background: #3F5845; }
+QSlider::handle:horizontal:disabled {
+    background: #CDD2CA;
+    border-color: #B4BAB2;
+}
+
+/* ---------- 颜色配置 ---------- */
+QPushButton#ColorPreset {
+    border: 1px solid #D4D8D1;
+    border-radius: 2px;
+    padding: 0;
+}
+QPushButton#ColorPreset:hover { border-color: #55745B; }
+QPushButton#ColorPreset[current="true"] { border: 2px solid #55745B; }
+QLineEdit[invalid="true"] { border-color: #A6403A; background: #F7EEED; }
+
 /* ---------- 表格 ---------- */
 QTableWidget {
     background: #FFFFFF;
@@ -263,7 +302,8 @@ QTabBar { background: #E7E9E5; }
 QTabBar::tab {
     background: transparent;
     color: #5A6058;
-    padding: 0 18px;
+    font-size: 13px;
+    padding: 10px 24px;
     border: none;
     border-bottom: 2px solid transparent;
 }

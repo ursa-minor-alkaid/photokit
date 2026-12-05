@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "photokit"
-version = "3.0.0"
+version = "0.2.0"
 description = "光纤光度法钙信号预处理与分段 AUC 分析"
 requires-python = ">=3.10"
 dependencies = [

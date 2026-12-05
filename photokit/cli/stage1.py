@@ -27,9 +27,12 @@ _EPILOG = """\
     python -m photokit stage1
   指定目录，输出 EPS
     python -m photokit stage1 --input-dir "D:\\data\\mouse01" --figure-format eps
-  自定义输出 MAT 与平滑参数
+  混合多个文件与文件夹
+    python -m photokit stage1 --input-file "D:\\data\\a.ppd" \\
+        --input-file "D:\\data\\mouse02"
+  自定义输出 MAT、图片目录与平滑参数
     python -m photokit stage1 --input-dir data --smooth-span 30 \\
-        --output-mat result/BatchAnalysis.mat
+        --output-mat result/BatchAnalysis.mat --figure-dir result/figures
 """
 
 
@@ -44,6 +47,13 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
     parser.add_argument(
         "--input-dir",
         help="包含 .ppd 文件的文件夹；省略则弹出选择窗口",
+    )
+    parser.add_argument(
+        "--input-file",
+        dest="input_files",
+        action="append",
+        metavar="PATH",
+        help=".ppd 文件或文件夹，可重复；与 --input-dir 可同时使用",
     )
     parser.add_argument(
         "--total-minutes",
@@ -83,9 +93,14 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
         "--output-mat",
         default=None,
         help=(
-            "MAT 输出路径；省略时在输入目录生成 "
+            "MAT 输出路径；省略时在输出基准目录生成 "
             f"{default_mat_name(DEFAULT_TOTAL_MINUTES)}"
         ),
+    )
+    parser.add_argument(
+        "--figure-dir",
+        default=None,
+        help="图片输出目录；省略时放在输出基准目录下的 Figures_Preprocessing",
     )
     parser.add_argument(
         "--save-params",
@@ -115,12 +130,14 @@ def cli(argv: Sequence[str] | None = None, prog: str | None = None) -> None:
     try:
         run_stage1(
             input_dir=args.input_dir,
+            input_files=args.input_files,
             total_minutes=args.total_minutes,
             combine_every_n=args.combine_every_n,
             smooth_span=args.smooth_span,
             fit_method=args.fit_method,
             figure_formats=formats,
             output_mat=args.output_mat,
+            figure_dir=args.figure_dir,
             save_params=args.save_params,
         )
     except Exception as exc:

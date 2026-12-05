@@ -13,7 +13,6 @@ from typing import Final
 # 输出目录与文件命名
 PREPROCESSING_FIGURE_DIR: Final = "Figures_Preprocessing"
 AUC_FIGURE_DIR: Final = "Figures_AUC_Analysis"
-SUMMARY_FIGURE_BASENAME: Final = "AUC_Summary"
 
 # MAT 自动命名规则：BatchAnalysis_15min_Data.mat。
 # 只在用户没有显式指定输出路径时使用，不再是特殊分支。
@@ -41,5 +40,8 @@ PREPROCESSING_BUFFER_SECONDS: Final = 10.0
 # Excel 导出
 EXCEL_SHEET_TITLE: Final = "Sheet1"
 EXCEL_FILENAME_COLUMN: Final = "Filename"
+MEAN_SHEET_TITLE: Final = "Mean"
+PEAK_SHEET_TITLE: Final = "Peak"
+PEAK_COUNT_SHEET_TITLE: Final = "PeakCount"
 PARAMS_SHEET_TITLE: Final = "Params"
 PARAMS_COLUMN_TITLES: Final = ("Parameter", "Value")
