@@ -60,6 +60,9 @@ _HELP_TEXT = """两段流程：
   运行时按当前颜色生成。
 · 「设置 → 刷新窗口」会重新应用界面样式并重绘全部面板，用于恢复
   偶发的显示残留。
+· 「设置 → 重载程序」会重新读取已保存的配置并刷新界面状态，内存中的
+  分析结果、输出目录与日志保持不变。
+· 「设置 → 退出」与原来的退出行为一致，运行中的任务会先请求停止。
 """
 
 
@@ -114,17 +117,23 @@ class MainWindow(QMainWindow):
         self._pick_action.setShortcut(QKeySequence("Ctrl+O"))
         self._pick_action.triggered.connect(self._pick_current)
         file_menu.addAction(self._pick_action)
-        file_menu.addSeparator()
-        quit_action = QAction("退出", self)
-        quit_action.setShortcut(QKeySequence.StandardKey.Quit)
-        quit_action.triggered.connect(self.close)
-        file_menu.addAction(quit_action)
 
         settings_menu = self.menuBar().addMenu("设置(&S)")
         self._refresh_action = QAction("刷新窗口", self)
         self._refresh_action.setStatusTip("重新应用界面样式并重绘窗口")
         self._refresh_action.triggered.connect(self._refresh_window)
         settings_menu.addAction(self._refresh_action)
+
+        self._reload_action = QAction("重载程序", self)
+        self._reload_action.setStatusTip("重新读取已保存的配置并刷新界面状态")
+        self._reload_action.triggered.connect(self._reload_program)
+        settings_menu.addAction(self._reload_action)
+
+        settings_menu.addSeparator()
+        self._quit_action = QAction("退出", self)
+        self._quit_action.setShortcut(QKeySequence.StandardKey.Quit)
+        self._quit_action.triggered.connect(self.close)
+        settings_menu.addAction(self._quit_action)
 
         help_menu = self.menuBar().addMenu("帮助(&H)")
         help_action = QAction("使用说明", self)
@@ -205,6 +214,22 @@ class MainWindow(QMainWindow):
         self.update()
         self.repaint()
         self.statusBar().showMessage("窗口已刷新", 3000)
+
+    def _reload_program(self) -> None:
+        """重新加载两段的配置与界面状态，保留结果、输出目录与日志。"""
+        try:
+            self.stage1_panel.reload_settings()
+            self.stage2_panel.reload_settings()
+        except Exception as exc:
+            self.statusBar().showMessage("重载失败", 5000)
+            QMessageBox.critical(
+                self, "重载失败", f"程序配置重载失败：\n{exc}"
+            )
+            return
+        self._refresh_window()
+        self.statusBar().showMessage(
+            "程序已重载，配置与界面状态已重新加载", 5000
+        )
 
     def _on_tab_changed(self, index: int) -> None:
         self._pick_action.setText(

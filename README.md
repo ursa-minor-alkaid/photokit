@@ -98,7 +98,7 @@ python -m pip install -e .
 python scripts/make_shortcut.py
 ```
 
-两个入口都会自动选择解释器：脚本依次检查 `PHOTOKIT_PYTHON` 环境变量、Anaconda / Miniconda 常规安装路径和 `PATH`，选择能够 `import PySide6` 的 `pythonw.exe`。因此，系统中安装多个 Python 环境时，无需手动指定解释器。
+两个入口都会自动选择解释器：脚本依次检查 `PHOTOKIT_PYTHON` 环境变量、Anaconda / Miniconda 常规安装路径、`py` 启动器登记的安装和 `PATH`，选择能导入 PySide6 与全部计算依赖的 `pythonw.exe`；一个都不满足时，自动改为启动同目录下的 `photokit-gui.exe`。因此，系统中安装多个 Python 环境或未装依赖时，都无需手动指定解释器。
 
 如果界面无法启动，可查看 `logs/launcher.log`。缺少依赖或启动异常会记录在该文件中，并显示说明对话框，不会无提示退出。
 
@@ -188,7 +188,7 @@ python -m photokit stage2 --mat-file examples/work/BatchAnalysis_15min_Data.mat
 | 对照拟合 | `ols` | 下拉框 | `--fit-method {ols,irls}` |
 | 图片格式 | `png` | 下拉框 | `--figure-format {png,eps,both}` |
 | 保存参数 | 开启 | 复选框 | `--save-params` / `--no-save-params` |
-| MAT 输出路径 | 自动命名 | 路径框 | `--output-mat` |
+| MAT 输出目录 | 自动命名 | 目录框 | `--output-mat`（完整文件路径） |
 | 图片输出目录 | 自动 | 路径框 | `--figure-dir` |
 
 说明：
@@ -199,7 +199,7 @@ python -m photokit stage2 --mat-file examples/work/BatchAnalysis_15min_Data.mat
 - **降采样因子**：用于确定滤波前的采样率。`原始采样率 / N` 必须大于 20 Hz，否则 10 Hz 低通滤波会因超过奈奎斯特频率而报错。
 - **对照拟合**：`ols` 表示普通最小二乘；`irls` 使用 Tukey bisquare 稳健回归，减少神经事件对应离群点对拟合斜率的影响。
 - **固定滤波参数**：中值滤波阶数为 20（偶数窗口，边缘截断），低通滤波为 10 Hz 二阶滤波，截取时长时额外保留 10 s 缓冲。这些参数定义在 `photokit/config/constants.py` 中，不提供界面或命令行选项。
-- **MAT 输出路径**：留空时按分析时长自动命名，例如 `BatchAnalysis_15min_Data.mat`；填写相对路径时以输出基准目录为基准。输出基准目录优先取上次运行的输出目录，没有历史记录时取首个输入文件所在目录。
+- **MAT 输出目录**：界面只选目录，文件名固定按分析时长生成，例如 `BatchAnalysis_15min_Data.mat`。留空时使用输出基准目录；填写相对目录时同样按输出基准目录解析。输出基准目录优先取上次运行的输出目录，没有历史记录时取首个输入文件所在目录。命令行 `--output-mat` 仍接受完整文件路径。
 - **图片输出目录**：留空时使用输出基准目录下的 `Figures_Preprocessing`；相对路径同样按输出基准目录解析。目录不存在时自动创建。
 
 ### 第二段（stage2）
@@ -209,7 +209,7 @@ python -m photokit stage2 --mat-file examples/work/BatchAnalysis_15min_Data.mat
 | 输入 MAT | 必填 | 路径框 / 拖放 | `--mat-file` |
 | 时间段 | `0-300 / 300-600 / 600-900` | 分段编辑器 | `--segment START,END`（可重复） |
 | 段名 | `0-5min / 5-10min / 10-15min` | 分段编辑器 | `--name`（可重复） |
-| Excel 路径 | `AUC_Results.xlsx` | 路径框 | `--excel-path` |
+| Excel 输出目录 | 与 MAT 同目录 | 目录框 | `--excel-path`（完整文件路径） |
 | 图片输出目录 | 自动 | 路径框 | `--figure-dir` |
 | 图片格式 | `png` | 下拉框 | `--figure-format` |
 | 图中标注指标 | 开启 | 复选框 | `--no-annotate` |
@@ -220,7 +220,7 @@ python -m photokit stage2 --mat-file examples/work/BatchAnalysis_15min_Data.mat
 说明：
 
 - 区间采用左闭右开规则：`0,300` 统计 `[0, 300)` 秒。
-- **输出路径**：Excel 留空时放在 MAT 同目录的 `AUC_Results.xlsx`；图片目录留空时使用 MAT 同目录下的 `Figures_AUC_Analysis`。填写相对路径时两者都以 MAT 所在目录为基准，目录不存在时自动创建。
+- **输出路径**：界面中 Excel 只选目录，文件名固定为 `AUC_Results.xlsx`；留空时放在 MAT 同目录。图片目录留空时使用 MAT 同目录下的 `Figures_AUC_Analysis`。填写相对目录时两者都以 MAT 所在目录为基准，目录不存在时自动创建。命令行 `--excel-path` 仍接受完整文件路径。
 - 段名直接用作 Excel 列名，不提供单独的表头覆盖参数。
 - 省略 `--name` 时，按时间窗自动生成段名，例如 `0-5min`、`0-90s`。
 - 分段图的横轴范围统一自适应，末段结束时间后增加 10 s。

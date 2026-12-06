@@ -212,3 +212,16 @@ def load_session_summary(mat_path: str | Path) -> list[tuple[str, float]]:
         (name, float(time_axis[-1]) if time_axis.size else 0.0)
         for name, time_axis in zip(data["analyzed_files"], data["time_axis"])
     ]
+
+
+def load_session_filenames(mat_path: str | Path) -> list[str]:
+    """读取 MAT 中的录制文件名，用于推算输出图片的实际路径。
+
+    Args:
+        mat_path: MAT 文件路径。
+
+    Returns:
+        与 MAT 中记录顺序一致的显示名列表。
+    """
+    return list(load_session_mat(mat_path)["analyzed_files"])
+

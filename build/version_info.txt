@@ -17,11 +17,11 @@ VSVersionInfo(
           "080404b0",
           [StringStruct("CompanyName", "photokit"),
            StringStruct("FileDescription", "photokit 光纤光度法钙信号分析"),
-           StringStruct("FileVersion", "0.2.0"),
+           StringStruct("FileVersion", "0.2.1"),
            StringStruct("InternalName", "photokit-gui"),
            StringStruct("OriginalFilename", "photokit-gui.exe"),
            StringStruct("ProductName", "photokit"),
-           StringStruct("ProductVersion", "0.2.0")])
+           StringStruct("ProductVersion", "0.2.1")])
       ]),
     VarFileInfo([VarStruct("Translation", [2052, 1200])])
   ]

@@ -1087,7 +1087,7 @@ def _test_color_widgets() -> None:
 
 
 def _test_main_window() -> None:
-    """离屏检查菜单结构、默认折叠状态与「刷新窗口」动作。"""
+    """离屏检查菜单结构、默认折叠状态与刷新、重载动作。"""
     print("检查主窗口菜单 ...")
     try:
         from PySide6.QtWidgets import QApplication
@@ -1118,13 +1118,42 @@ def _test_main_window() -> None:
             titles == ["文件(&F)", "设置(&S)", "帮助(&H)"],
             "菜单顺序为文件、设置、帮助",
         )
+        file_menu = window.menuBar().actions()[0].menu()
+        file_texts = [action.text() for action in file_menu.actions()]
+        _check(
+            file_texts == ["选择数据…"],
+            "文件菜单只保留选择数据，退出已移出",
+        )
+
         settings_menu = window.menuBar().actions()[1].menu()
-        refresh_actions = [
-            action
-            for action in settings_menu.actions()
-            if action.text() == "刷新窗口"
+        settings_actions = settings_menu.actions()
+        settings_texts = [
+            action.text() for action in settings_actions if not action.isSeparator()
         ]
-        _check(len(refresh_actions) == 1, "设置菜单包含刷新窗口")
+        _check(
+            settings_texts == ["刷新窗口", "重载程序", "退出"],
+            "设置菜单依次为刷新窗口、重载程序、退出",
+        )
+        _check(
+            settings_actions[-2].isSeparator()
+            and settings_actions[-1].text() == "退出",
+            "退出位于设置菜单最底部并带分隔线",
+        )
+        refresh_action = settings_actions[0]
+        reload_action = settings_actions[1]
+        quit_action = settings_actions[-1]
+        from PySide6.QtGui import QKeySequence
+
+        _check(
+            quit_action.shortcut()
+            == QKeySequence(QKeySequence.StandardKey.Quit),
+            "退出保留原有退出快捷键",
+        )
+
+        _check(
+            window.stage2_panel._segment_panel._title.text() == "时间段",
+            "时间段面板标题不再附带区间说明",
+        )
 
         _check(
             window.stage1_panel._log_panel.is_collapsed()
@@ -1137,13 +1166,38 @@ def _test_main_window() -> None:
             "两段颜色配置默认收起",
         )
 
-        refresh_actions[0].trigger()
+        # 颜色配置折叠交互可用：展开后内容可见，再收起恢复标题条。
+        window.stage2_panel._color_fold_button.click()
+        _app.processEvents()
+        _check(
+            not window.stage2_panel._color_panel.is_collapsed(),
+            "点击后分段 AUC 颜色配置可展开",
+        )
+        window.stage2_panel._color_fold_button.click()
+        _app.processEvents()
+        _check(
+            window.stage2_panel._color_panel.is_collapsed(),
+            "再次点击分段 AUC 颜色配置可收起",
+        )
+
+        refresh_action.trigger()
         _app.processEvents()
         _check(
             "已刷新" in window.statusBar().currentMessage(),
             "刷新窗口后状态栏给出提示",
         )
         _check(window.tabs.count() == 2, "刷新后仍保留两个阶段标签页")
+
+        reload_action.trigger()
+        _app.processEvents()
+        _check(
+            "已重载" in window.statusBar().currentMessage(),
+            "重载程序后状态栏给出成功提示",
+        )
+        _check(
+            window.tabs.count() == 2 and window.isVisible(),
+            "重载后窗口与阶段标签页保持可用",
+        )
 
         # 日志折叠交互保持可用：展开后内容可见，再收起恢复标题条。
         window.stage1_panel._toggle_log()

@@ -53,7 +53,10 @@ FULL_LINE_WIDTH = 1.0
 AREA_ALPHA = 0.6
 
 ANNOTATION_FONT_SIZE = 8
-ANNOTATION_OFFSET = 2.0  # 标注落在峰值上方多少 dF/F 单位
+# 标注块顶端距轴顶的点数，整块文字自上而下排列
+ANNOTATION_TOP_MARGIN_POINTS = 4.0
+# 轴顶预留给标注带的上界抬高比例，避免文字压住曲线
+ANNOTATION_HEADROOM_RATIO = 0.20
 # 段宽不足画布宽度的该比例时，只标注 AUC 与峰值，避免文字溢出到相邻段
 NARROW_SEGMENT_RATIO = 0.15
 
@@ -112,25 +115,6 @@ def _line_step_points(ax, fontsize: float) -> float:
         single.remove()
         double.remove()
     return step_px * 72.0 / ax.figure.dpi
-
-
-def _annotation_top(ax, annotations: Sequence[Text]) -> float:
-    """返回所有标注文字块顶端的最大 y 数据坐标。
-
-    只取渲染器测量字体布局，不调用 ``canvas.draw``，因此在工作线程里
-    构造 Figure 时也不会触碰界面绘制。
-    """
-    renderer = _renderer_for(ax)
-    inverse = ax.transData.inverted()
-    tops = [
-        float(
-            inverse.transform(
-                (0.0, text.get_window_extent(renderer=renderer).y1)
-            )[1]
-        )
-        for text in annotations
-    ]
-    return max(tops)
 
 
 def _segment_annotation_lines(
@@ -267,22 +251,25 @@ def build_auc_figure(
             show_peak=show_peak,
             metric_colors=metrics,
         )
-        anchor = (
-            0.5 * (start + end),
-            float(np.max(y_seg)) + ANNOTATION_OFFSET,
-        )
-        # 自下而上排列：首行贴近数据，后续行依次上移一个行距。
+        # 标注块贴轴顶放置：横轴取段中心，纵轴取轴内顶边，与本段峰值
+        # 无关。峰值高于初始上界时文字不会被裁掉，也不会被丢弃。
+        anchor = (0.5 * (start + end), 1.0)
         for order, (text, color) in enumerate(lines):
             annotations.append(
                 ax.annotate(
                     text,
                     xy=anchor,
-                    xytext=(0.0, (len(lines) - 1 - order) * line_step),
+                    xycoords=("data", "axes fraction"),
+                    xytext=(
+                        0.0,
+                        -ANNOTATION_TOP_MARGIN_POINTS - order * line_step,
+                    ),
                     textcoords="offset points",
                     horizontalalignment="center",
-                    verticalalignment="bottom",
+                    verticalalignment="top",
                     fontsize=ANNOTATION_FONT_SIZE,
                     color=color,
+                    annotation_clip=False,
                 )
             )
 
@@ -304,13 +291,23 @@ def build_auc_figure(
     ax.set_xlim(0.0, x_span)
     hide_top_right_spines(ax)
 
-    # 标注高度取决于行数与字体，测量包围盒后按需抬高上边界，避免裁字。
+    # 标注固定占轴顶一条带状区域，按比例抬高上界给文字让位，避免压住曲线。
     if annotations:
         low, high = ax.get_ylim()
-        needed = _annotation_top(ax, annotations)
-        if needed > high:
-            ax.set_ylim(low, needed + 0.06 * (needed - low))
+        ax.set_ylim(low, high + ANNOTATION_HEADROOM_RATIO * (high - low))
     return auc_values, fig
+
+
+def auc_figure_stem(filename: str) -> str:
+    """分段 AUC 图文件名前缀，不含目录与扩展名。
+
+    Args:
+        filename: 录制文件名，可带 ``.ppd`` 后缀。
+
+    Returns:
+        形如 ``mouse-A_AUC`` 的前缀。
+    """
+    return f"{Path(filename).stem}_AUC"
 
 
 def plot_auc_figure(
@@ -346,7 +343,7 @@ def plot_auc_figure(
         metric_colors=metric_colors,
         fill_colors=fill_colors,
     )
-    base = Path(figure_dir) / f"{Path(filename).stem}_AUC"
+    base = Path(figure_dir) / auc_figure_stem(filename)
     saved = save_figure(fig, base, formats)
     plt.close(fig)
     return auc_values, saved

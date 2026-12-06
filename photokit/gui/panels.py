@@ -48,7 +48,6 @@ from photokit.config.constants import (
     EXCEL_SUFFIX,
     MAT_SUFFIX,
     PREPROCESSING_FIGURE_DIR,
-    SUPPORTED_FIGURE_FORMATS,
 )
 from photokit.config.defaults import (
     DEFAULT_ANNOTATE_METRICS,
@@ -88,12 +87,16 @@ from photokit.gui.widgets import (
     unit_label,
 )
 from photokit.gui.workers import TaskRunner
+from photokit.io.mat import load_session_filenames
 from photokit.pipelines.stage1 import default_mat_name, run_stage1
 from photokit.pipelines.stage2 import default_excel_path, run_stage2
-from photokit.plotting.auc import build_auc_figure
-from photokit.plotting.preprocessing import build_preprocessing_figure
+from photokit.plotting.auc import auc_figure_stem, build_auc_figure
+from photokit.plotting.preprocessing import (
+    build_preprocessing_figure,
+    preprocessing_figure_stem,
+)
 from photokit.processing.preprocessing import PreprocessedTrace
-from photokit.utils.files import formats_from_choice
+from photokit.utils.files import disambiguate_names, formats_from_choice
 
 Task = Callable[[], dict]
 
@@ -669,7 +672,6 @@ class PipelinePanel(QWidget):
         collapsed = not self._color_panel.is_collapsed()
         self._toggle_right_panel(self._color_panel, collapsed)
         self._update_fold_icon(self._color_fold_button, collapsed)
-        self._settings.setValue(self._color_collapsed_key(), collapsed)
 
     def _save_color_settings(self) -> None:
         self._settings.setValue(
@@ -679,9 +681,6 @@ class PipelinePanel(QWidget):
 
     def _color_settings_key(self) -> str:
         return f"{self.__class__.__name__}/color_config"
-
-    def _color_collapsed_key(self) -> str:
-        return f"{self.__class__.__name__}/color_collapsed"
 
     def _output_dir_for(self, result: dict) -> Path | None:
         """数据输出所在目录：Excel / MAT 优先，其次图片目录。"""
@@ -731,23 +730,16 @@ class PipelinePanel(QWidget):
     def _ask_overwrite(
         self,
         files: Sequence[Path],
-        figure_dir: Path,
+        figure_files: Sequence[Path],
     ) -> bool:
-        """列出会被覆盖的输出，用户确认后才继续。"""
-        existing = [str(path) for path in files if path.exists()]
-        if figure_dir.is_dir():
-            try:
-                count = sum(
-                    1
-                    for item in figure_dir.iterdir()
-                    if item.is_file()
-                    and item.suffix.lower().lstrip(".")
-                    in SUPPORTED_FIGURE_FORMATS
-                )
-            except OSError:
-                count = 0
-            if count:
-                existing.append(f"图片：{figure_dir} 内已有 {count} 个文件")
+        """列出本次运行实际会写出的已存在文件，确认后才继续。
+
+        图片按本次将生成的文件名逐个核对，不再按目录内图片数量粗算，
+        避免把另一段写在同目录的图片误判成会被覆盖。
+        """
+        existing = [
+            str(path) for path in (*files, *figure_files) if path.exists()
+        ]
         if not existing:
             return True
         lines = "\n".join(f"· {item}" for item in existing)
@@ -824,6 +816,22 @@ class PipelinePanel(QWidget):
         """重绘当前预览画布，供窗口整体刷新时调用。"""
         self._preview.refresh()
 
+    def reload_settings(self) -> None:
+        """重新读取已保存的配置并刷新界面状态。
+
+        只重读 QSettings 与界面控件；内存中的分析结果、输出目录与日志
+        保持不变。任务运行期间不允许重载。
+        """
+        if self._runner.busy:
+            raise RuntimeError("当前有任务正在运行，无法重载配置")
+        # 与其他实例或手工修改过的设置文件同步后再读取。
+        self._settings.sync()
+        self._load_settings()
+        index = self._preview_combo.currentIndex()
+        if self._result is not None and index >= 0:
+            self._render_preview(index, keep_view=True)
+        self._log.append_line("已重新加载程序配置", "success")
+
     def shutdown(self) -> bool:
         """请求取消并清空预览；返回 False 时调用方应推迟关闭窗口。"""
         self._save_settings()
@@ -847,10 +855,30 @@ class PipelinePanel(QWidget):
                 payload = parsed
         self._colors.apply_payload(payload)
 
-        if self._settings.value(self._log_key(), True, type=bool):
-            self._collapse_at_startup(self._log_panel, self._fold_button)
-        if self._settings.value(self._color_collapsed_key(), True, type=bool):
-            self._collapse_at_startup(self._color_panel, self._color_fold_button)
+        self._apply_collapsed(
+            self._log_panel,
+            self._fold_button,
+            self._settings.value(self._log_key(), True, type=bool),
+        )
+        # 颜色配置每次启动固定收起，两段行为一致，不恢复上次的展开状态。
+        self._apply_collapsed(
+            self._color_panel,
+            self._color_fold_button,
+            True,
+        )
+
+    def _apply_collapsed(
+        self, panel: Panel, button: QPushButton, collapsed: bool
+    ) -> None:
+        """按给定状态折叠或展开右栏面板。"""
+        if collapsed:
+            if panel.is_collapsed():
+                self._update_fold_icon(button, True)
+            else:
+                self._collapse_at_startup(panel, button)
+        elif panel.is_collapsed():
+            self._toggle_right_panel(panel, False)
+            self._update_fold_icon(button, False)
 
     def _collapse_at_startup(
         self, panel: Panel, button: QPushButton
@@ -988,15 +1016,14 @@ class Stage1Panel(PipelinePanel):
 
     def _build_output_panel(self, panel: Panel) -> None:
         self._mat_row = FileRow(
-            mode="save",
-            placeholder="留空则按分析时长自动命名",
-            title="指定 MAT 输出路径",
-            name_filter="MAT 文件 (*.mat)",
+            mode="dir",
+            placeholder="留空则保存到输出基准目录",
+            title="选择 MAT 输出目录",
         )
         self._mat_row.changed.connect(
             lambda _text: self._update_output_placeholders()
         )
-        panel.add_widget(field_label("MAT 输出（可选）", fixed=False))
+        panel.add_widget(field_label("MAT 输出目录（可选）", fixed=False))
         panel.add_widget(self._mat_row)
         self._mat_hint = ElidedLabel()
         set_hint(self._mat_hint, "留空 → 自动命名", "hint")
@@ -1064,10 +1091,10 @@ class Stage1Panel(PipelinePanel):
             if base is not None and not explicit.is_absolute():
                 explicit = base / explicit
 
-        # 显式填了 MAT 路径时，图片默认放在它旁边；否则跟随基准目录。
-        image_base = explicit.parent if explicit is not None else base
+        # 显式填了 MAT 目录时，图片默认放在该目录下；否则跟随基准目录。
+        image_base = explicit if explicit is not None else base
         suggestion = (
-            str(explicit)
+            str(explicit / name)
             if explicit is not None
             else (str(base / name) if base else name)
         )
@@ -1110,20 +1137,22 @@ class Stage1Panel(PipelinePanel):
         save_params = self._save_params_check.isChecked()
 
         base = self._output_base_dir() or files[0].parent
-        output_mat = self._resolve_path(self._mat_row.text(), base)
-        if output_mat is None:
-            output_mat = base / default_mat_name(total_minutes)
-        else:
-            if output_mat.suffix.lower() != MAT_SUFFIX:
-                output_mat = output_mat.with_name(output_mat.name + MAT_SUFFIX)
-            # 显式填写的数据路径优先决定输出基准，图片默认落在它旁边。
-            base = output_mat.parent
+        # MAT 文件名固定按分析时长生成，界面只决定落在哪个目录。
+        mat_dir = self._resolve_path(self._mat_row.text(), base) or base
+        output_mat = mat_dir / default_mat_name(total_minutes)
+        # 显式填写的 MAT 目录优先决定输出基准，图片默认落在它下面。
+        base = mat_dir
 
         figure_path = self._resolve_path(self._figure_row.text(), base)
         if figure_path is None:
             figure_path = base / PREPROCESSING_FIGURE_DIR
 
-        if not self._ask_overwrite([output_mat], figure_path):
+        figure_files = [
+            figure_path / f"{preprocessing_figure_stem(name)}.{fmt}"
+            for name in disambiguate_names(files)
+            for fmt in formats
+        ]
+        if not self._ask_overwrite([output_mat], figure_files):
             return None
 
         self._run_total_minutes = total_minutes
@@ -1193,7 +1222,18 @@ class Stage1Panel(PipelinePanel):
                 sources = [legacy]
         self._input_selector.set_sources(sources)
 
-        self._mat_row.setText(str(settings.value("stage1/output_mat", "") or ""))
+        mat_dir = str(settings.value("stage1/output_mat_dir", "") or "").strip()
+        if not mat_dir:
+            # 旧版本记录的是完整 MAT 文件路径，迁移时取所在目录。
+            legacy = str(settings.value("stage1/output_mat", "") or "").strip()
+            if legacy:
+                legacy_path = Path(legacy)
+                mat_dir = (
+                    str(legacy_path.parent)
+                    if legacy_path.suffix.lower() == MAT_SUFFIX
+                    else legacy
+                )
+        self._mat_row.setText(mat_dir)
         self._figure_row.setText(
             str(settings.value("stage1/figure_dir", "") or "")
         )
@@ -1235,7 +1275,7 @@ class Stage1Panel(PipelinePanel):
                 ensure_ascii=False,
             ),
         )
-        settings.setValue("stage1/output_mat", self._mat_row.text())
+        settings.setValue("stage1/output_mat_dir", self._mat_row.text())
         settings.setValue("stage1/figure_dir", self._figure_row.text())
         settings.setValue("stage1/total_minutes", self._total_spin.value())
         settings.setValue("stage1/combine_every_n", self._combine_spin.value())
@@ -1302,7 +1342,7 @@ class Stage2Panel(PipelinePanel):
 
     def _build_middle_panels(self, stack: QVBoxLayout) -> None:
         """第二段在输入与输出之间放时间段表格与独立的分析参数面板。"""
-        self._segment_panel = Panel("时间段（秒，左闭右开）")
+        self._segment_panel = Panel("时间段")
         self._build_param_panel(self._segment_panel)
         stack.addWidget(self._segment_panel)
 
@@ -1386,15 +1426,14 @@ class Stage2Panel(PipelinePanel):
 
     def _build_output_panel(self, panel: Panel) -> None:
         self._excel_row = FileRow(
-            mode="save",
-            placeholder="留空则输出到 MAT 同目录",
-            title="指定 Excel 输出路径",
-            name_filter="Excel 文件 (*.xlsx)",
+            mode="dir",
+            placeholder="留空则保存到 MAT 所在目录",
+            title="选择 Excel 输出目录",
         )
         self._excel_row.changed.connect(
             lambda _text: self._update_output_placeholders()
         )
-        panel.add_widget(field_label("Excel 输出（可选）", fixed=False))
+        panel.add_widget(field_label("Excel 输出目录（可选）", fixed=False))
         panel.add_widget(self._excel_row)
         self._excel_hint = ElidedLabel()
         set_hint(self._excel_hint, "留空 → MAT 同目录的 AUC_Results.xlsx", "hint")
@@ -1484,9 +1523,9 @@ class Stage2Panel(PipelinePanel):
             if base is not None and not explicit.is_absolute():
                 explicit = base / explicit
 
-        image_base = explicit.parent if explicit is not None else base
+        image_base = explicit if explicit is not None else base
         suggestion = (
-            str(explicit)
+            str(explicit / name)
             if explicit is not None
             else (str(base / name) if base else name)
         )
@@ -1558,20 +1597,27 @@ class Stage2Panel(PipelinePanel):
         )
 
         base = self._output_base_dir() or mat_path.parent
-        excel_path = self._resolve_path(self._excel_row.text(), base)
-        if excel_path is None:
-            excel_path = base / default_excel_path(mat_path).name
-        else:
-            if excel_path.suffix.lower() != EXCEL_SUFFIX:
-                excel_path = excel_path.with_name(excel_path.name + EXCEL_SUFFIX)
-            # 显式填写的数据路径优先决定输出基准，图片默认落在它旁边。
-            base = excel_path.parent
+        # Excel 文件名固定，界面只决定落在哪个目录。
+        excel_dir = self._resolve_path(self._excel_row.text(), base) or base
+        excel_path = excel_dir / default_excel_path(mat_path).name
+        # 显式填写的 Excel 目录优先决定输出基准，图片默认落在它下面。
+        base = excel_dir
 
         figure_path = self._resolve_path(self._figure_row.text(), base)
         if figure_path is None:
             figure_path = base / AUC_FIGURE_DIR
 
-        if not self._ask_overwrite([excel_path], figure_path):
+        # 图片名取自 MAT 中记录的文件名；目录不存在时无需读取 MAT。
+        figure_files = (
+            [
+                figure_path / f"{auc_figure_stem(name)}.{fmt}"
+                for name in load_session_filenames(mat_path)
+                for fmt in formats
+            ]
+            if figure_path.is_dir()
+            else []
+        )
+        if not self._ask_overwrite([excel_path], figure_files):
             return None
 
         color_values = dict(self._colors.values())
@@ -1657,9 +1703,18 @@ class Stage2Panel(PipelinePanel):
     def _load_settings(self) -> None:
         settings = self._settings
         self._mat_row.setText(str(settings.value("stage2/mat_file", "") or ""))
-        self._excel_row.setText(
-            str(settings.value("stage2/excel_path", "") or "")
-        )
+        excel_dir = str(settings.value("stage2/excel_dir", "") or "").strip()
+        if not excel_dir:
+            # 旧版本记录的是完整 Excel 文件路径，迁移时取所在目录。
+            legacy = str(settings.value("stage2/excel_path", "") or "").strip()
+            if legacy:
+                legacy_path = Path(legacy)
+                excel_dir = (
+                    str(legacy_path.parent)
+                    if legacy_path.suffix.lower() == EXCEL_SUFFIX
+                    else legacy
+                )
+        self._excel_row.setText(excel_dir)
         self._figure_row.setText(
             str(settings.value("stage2/figure_dir", "") or "")
         )
@@ -1712,7 +1767,7 @@ class Stage2Panel(PipelinePanel):
     def _save_settings(self) -> None:
         settings = self._settings
         settings.setValue("stage2/mat_file", self._mat_row.text())
-        settings.setValue("stage2/excel_path", self._excel_row.text())
+        settings.setValue("stage2/excel_dir", self._excel_row.text())
         settings.setValue("stage2/figure_dir", self._figure_row.text())
         settings.setValue("stage2/figure_format", self._format_combo.currentData())
         settings.setValue(

@@ -56,8 +56,26 @@ $arguments = @(
 if ($Clean) { $arguments += '--clean' }
 $arguments += $SpecFile
 
-& $VenvPy @arguments
-if ($LASTEXITCODE -ne 0) { throw '打包失败' }
+# PyInstaller 沿 PATH 解析依赖 DLL，Anaconda、Trae 等目录里的同名文件会被误收：
+# Anaconda 的 icuuc.dll 版本与 Qt 需要的不一致，打包后导入 QtGui 直接失败。
+# 打包阶段只保留解释器和系统目录。
+$BasePython = (& $VenvPy -c "import sys; print(sys.base_prefix)").Trim()
+$CleanPath = @(
+    (Join-Path $VenvDir 'Scripts'),
+    $BasePython,
+    (Join-Path $env:SystemRoot 'System32'),
+    $env:SystemRoot,
+    (Join-Path $env:SystemRoot 'System32\Wbem'),
+    (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0')
+) -join ';'
+$OriginalPath = $env:PATH
+$env:PATH = $CleanPath
+try {
+    & $VenvPy @arguments
+    if ($LASTEXITCODE -ne 0) { throw '打包失败' }
+} finally {
+    $env:PATH = $OriginalPath
+}
 
 # 4. 把成品同步到项目根目录
 if ($OneDir) {

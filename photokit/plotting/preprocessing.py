@@ -120,6 +120,18 @@ def build_preprocessing_figure(
     return fig
 
 
+def preprocessing_figure_stem(filename: str) -> str:
+    """预处理图文件名前缀，不含目录与扩展名。
+
+    Args:
+        filename: 录制文件名，可带 ``.ppd`` 后缀。
+
+    Returns:
+        形如 ``mouse-A_Preprocess`` 的前缀。
+    """
+    return f"{Path(filename).stem}_Preprocess"
+
+
 def plot_preprocessing_figure(
     filename: str,
     trace: PreprocessedTrace,
@@ -136,7 +148,7 @@ def plot_preprocessing_figure(
     fig = build_preprocessing_figure(
         filename, trace, total_minutes, curve_colors=curve_colors
     )
-    base = Path(figure_dir) / f"{Path(filename).stem}_Preprocess"
+    base = Path(figure_dir) / preprocessing_figure_stem(filename)
     saved = save_figure(fig, base, formats)
     plt.close(fig)
     return saved
