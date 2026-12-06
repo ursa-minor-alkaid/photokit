@@ -1,4 +1,17 @@
-# photokit：光纤光度法钙信号预处理与分析
+<h1 align="center">photokit：光纤光度法钙信号预处理与分析</h1>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white" alt="python">
+  <img src="https://img.shields.io/badge/GUI-PySide6-41CD52?logo=qt&logoColor=white" alt="PySide6">
+  <img src="https://img.shields.io/badge/analysis-numpy%20%7C%20scipy-013243?logo=numpy&logoColor=white" alt="numpy">
+  <img src="https://img.shields.io/badge/output-PNG%20%7C%20MAT%20%7C%20XLSX-brightgreen" alt="output">
+</p>
+
+<p align="center">
+  <a href="docs/README.en.md">English</a> ·
+  <b>简体中文</b> ·
+  <a href="docs/README.fr.md">Français</a>
+</p>
 
 photokit 用于批量分析光纤光度法（fiber photometry）数据。流程分为两个阶段：先将 PPD 原始录制转换为 dF/F 并汇总为 MAT 文件，再按时间窗计算分段 AUC、均值、峰值与峰数量。
 
@@ -7,7 +20,9 @@ photokit 用于批量分析光纤光度法（fiber photometry）数据。流程�
 - 曲线与 AUC 指标的颜色可在图形界面右侧「颜色配置」中调整：预设色板、可视化色盘与手动输入三种方式，改色立即作用于预览；线宽、标注方式、描边与标签旋转仍统一在绘图层定义。
 - 每次运行的参数都会写入输出文件，便于复现分析。
 
-## 一、两段流程
+---
+
+## 两段流程
 
 ```text
 PPD 文件 ──┐
@@ -32,39 +47,9 @@ PPD 文件 ──┐
 
 输出包括逐文件 AUC 图与 Excel 表格，每个指标在 Excel 中占一张工作表。
 
-## 二、目录结构
+---
 
-```text
-photokit/
-├── photokit/               主包
-│   ├── config/               常量与用户参数默认值
-│   ├── models.py             数据结构定义
-│   ├── numerics/             滤波、平滑、积分与稳健回归
-│   ├── io/                   PPD / MAT / Excel 读写
-│   ├── processing/           纯信号处理计算（预处理、分段 AUC）
-│   ├── plotting/             固定版式、Figure 构造与保存
-│   ├── pipelines/            两段流程编排（run_stage1 / run_stage2）
-│   ├── ui/                   进度汇报协议与文件选择窗口
-│   ├── gui/                  PySide6 界面（主题、控件、面板、主窗口）
-│   ├── cli/                  命令行参数解析
-│   └── utils/                格式化、文件发现与颜色规范化
-├── tests/e2e.py              端到端自检
-├── examples/                 两个真实 pyPhotometry 示例录制文件
-├── scripts/
-│   ├── _bootstrap.py         入口脚本的 sys.path 引导
-│   ├── gui.py                图形界面入口（显示控制台）
-│   ├── launch.py             启动失败时显示对话框并记录日志
-│   └── make_shortcut.py      生成桌面快捷方式
-├── 启动光度分析.bat           双击启动，自动选择解释器
-├── logs/launcher.log         启动异常记录（首次出现异常时生成）
-├── selftest.py               自检入口
-├── requirements.txt / pyproject.toml
-└── README.md
-```
-
-各层按单向依赖组织：命令行和图形界面调用管线，管线负责组合信号计算、文件读写和绘图功能；计算层不依赖文件、绘图或界面。
-
-## 三、安装
+## 安装
 
 需要 Python 3.10 或更高版本：
 
@@ -78,7 +63,7 @@ python -m pip install -r requirements.txt
 python -m pip install "PySide6-Essentials>=6.6,<6.12" -i https://pypi.tuna.tsinghua.edu.cn/simple
 ```
 
-> 本机 `D:\Non_C_Drive_Software\Anaconda\python.exe` 已安装全部依赖，可将以下命令中的 `python` 替换为该解释器的完整路径。
+> 把 `python` 换成任何已装齐依赖的解释器即可，例如本机 `D:\Non_C_Drive_Software\Anaconda\python.exe`。
 
 安装为本地包后，还可使用 `photokit` 命令：
 
@@ -86,9 +71,11 @@ python -m pip install "PySide6-Essentials>=6.6,<6.12" -i https://pypi.tuna.tsing
 python -m pip install -e .
 ```
 
-## 四、快速开始
+---
 
-### 0. 双击启动
+## 快速开始
+
+### 双击启动
 
 安装依赖后，双击项目根目录下的 `启动光度分析.bat` 即可打开图形界面，无需输入命令。
 
@@ -102,7 +89,7 @@ python scripts/make_shortcut.py
 
 如果界面无法启动，可查看 `logs/launcher.log`。缺少依赖或启动异常会记录在该文件中，并显示说明对话框，不会无提示退出。
 
-### 1. 图形界面（推荐）
+### 图形界面（推荐）
 
 ![界面预览](docs/gui-preview.png)
 
@@ -125,7 +112,7 @@ photokit-gui             # 安装本地包后可用
 - 参数会自动保存，下次启动时沿用上次设置。分析过程中可随时取消，已完成的文件会保留。
 - 快捷键：`F5` / `Ctrl+Enter` 运行当前段，`Ctrl+O` 添加当前段的输入，`Ctrl+1` / `Ctrl+2` 切换标签页，`Ctrl+L` 清空日志，`Insert` 在时间段表格中添加一行，`Delete` 在输入清单中移除选中文件。
 
-### 2. 命令行
+### 命令行
 
 第一段：
 
@@ -166,7 +153,7 @@ python -m photokit stage2 --mat-file data.mat --no-annotate
 
 `scripts/gui.py` 和 `python -m photokit <子命令>` 均可作为程序入口；各子命令的 `--help` 可查看参数说明和示例。
 
-### 3. 使用示例数据
+### 示例数据
 
 ```bash
 mkdir examples\work
@@ -175,7 +162,11 @@ python -m photokit stage1 --input-dir examples/work
 python -m photokit stage2 --mat-file examples/work/BatchAnalysis_15min_Data.mat
 ```
 
-## 五、参数说明
+示例文件清单与数据来源见 [`examples/README.md`](examples/README.md)。
+
+---
+
+## 参数说明
 
 ### 第一段（stage1）
 
@@ -194,7 +185,6 @@ python -m photokit stage2 --mat-file examples/work/BatchAnalysis_15min_Data.mat
 说明：
 
 - **输入**：可一次选多个文件、一个文件夹，或两者的混合。文件夹只取顶层的 `.ppd`，不递归子目录；重复路径自动去重。不同文件夹中的同名文件会自动加父目录前缀（如 `mouse-A_same.ppd`），图片名、MAT 与 Excel 中的文件名同步使用该显示名。
-
 - **平滑点数**：设置为偶数时自动减 1，例如 10 点实际使用 9 点，以保证窗口以当前样本为中心；`0` 表示不进行平滑。
 - **降采样因子**：用于确定滤波前的采样率。`原始采样率 / N` 必须大于 20 Hz，否则 10 Hz 低通滤波会因超过奈奎斯特频率而报错。
 - **对照拟合**：`ols` 表示普通最小二乘；`irls` 使用 Tukey bisquare 稳健回归，减少神经事件对应离群点对拟合斜率的影响。
@@ -228,7 +218,9 @@ python -m photokit stage2 --mat-file examples/work/BatchAnalysis_15min_Data.mat
 - 时间窗内没有样本时，该段的 AUC、均值、峰值与峰数量都为空单元格，而不是 0。
 - 分段图默认标注 AUC、均值与峰值，给出阈值时再加峰数量；段宽不足画布 15% 时省略均值与峰数量，只保留 AUC 与峰值。`--no-annotate` 取消全部新增标注；`--no-show-mean` / `--no-show-peak` 只关闭对应的单个指标，关闭峰值时峰数量标注一并隐藏。
 
-## 六、输出与复现记录
+---
+
+## 输出与复现记录
 
 第一段默认在输出基准目录中生成（基准目录优先取上次输出位置，其次首个输入文件所在目录）：
 
@@ -251,7 +243,9 @@ AUC_Results.xlsx
 - 单文件 AUC 图与预览共用同一构造函数，标注内容一致；界面的结果表与 Excel 使用同一批内存矩阵，数值相同。
 - 这些字段仅用于复现记录，读取文件时不依赖这些信息；早期版本生成的 MAT 文件也可直接用于第二段。
 
-## 七、自检
+---
+
+## 自检
 
 ```bash
 python selftest.py            # 在临时目录中运行两段流程，结束后清理
@@ -260,7 +254,9 @@ python selftest.py --keep     # 保留输出文件，便于查看图片
 
 自检会生成两个模拟 PPD 文件，覆盖滤波与平滑函数的边界情况、PPD 读写、默认参数和自定义参数、输出路径规则、文件与文件夹混合输入、同名去歧义、自定义图片目录、MAT `params`、Excel 表头与数值、AUC / 均值 / 峰值 / 峰数量与独立计算的一致性、参数表。
 
-## 八、二次开发
+---
+
+## 二次开发
 
 ```python
 from photokit import run_stage1, run_stage2
@@ -289,7 +285,9 @@ result["auc"], result["mean"], result["peak"], result["peak_count"]
 - 线宽、字号与标注位置固定在 `photokit/plotting/` 的模块级常量中；颜色属于用户可见参数，默认值集中在 `photokit/config/defaults.py`。
 - 界面结构：`gui/theme.py`（配色、尺寸常量与 QSS）、`gui/widgets.py`（面板、路径框、输入清单、录制清单、分段表格和日志）、`gui/colors.py`（颜色配置区与单行颜色字段）、`gui/panels.py`（两段的输入 / 参数 / 颜色 / 输出表单与底部工具栏）、`gui/workers.py`（后台线程）。
 
-## 九、文件说明
+---
+
+## 文件说明
 
 | 文件 / 目录 | 说明 |
 |---|---|
@@ -306,3 +304,47 @@ result["auc"], result["mean"], result["peak"], result["peak_count"]
 | `photokit/cli/` | 命令行参数解析 |
 | `tests/e2e.py` | 合成数据端到端自检 |
 | `examples/data/` | 两个真实 pyPhotometry 示例录制文件 |
+| `docs/README.en.md` / `docs/README.fr.md` | 英文 / 法文说明 |
+
+---
+
+## 项目结构
+
+```text
+photokit/
+├── photokit/                 主包
+│   ├── config/                 常量与用户参数默认值
+│   ├── models.py               数据结构定义
+│   ├── numerics/               滤波、平滑、积分与稳健回归
+│   ├── io/                     PPD / MAT / Excel 读写
+│   ├── processing/             纯信号处理计算（预处理、分段 AUC）
+│   ├── plotting/               固定版式、Figure 构造与保存
+│   ├── pipelines/              两段流程编排（run_stage1 / run_stage2）
+│   ├── ui/                     进度汇报协议与文件选择窗口
+│   ├── gui/                    PySide6 界面（主题、控件、面板、主窗口、资源）
+│   ├── cli/                    命令行参数解析
+│   └── utils/                  格式化、文件发现与颜色规范化
+├── scripts/
+│   ├── _bootstrap.py           入口脚本的 sys.path 引导
+│   ├── gui.py                  图形界面入口（显示控制台）
+│   ├── launch.py               启动失败时显示对话框并记录日志
+│   └── make_shortcut.py        生成桌面快捷方式
+├── docs/
+│   ├── README.en.md            English documentation
+│   ├── README.fr.md            Documentation française
+│   └── gui-preview.png         界面预览图
+├── examples/
+│   ├── README.md               示例数据说明
+│   └── data/                   两个真实 pyPhotometry 录制文件与演示输出
+├── build/                      本地打包脚本与 PyInstaller 配置
+├── tests/e2e.py                端到端自检
+├── selftest.py                 自检入口
+├── 启动光度分析.bat             双击启动，自动选择解释器
+├── requirements.txt            依赖清单
+├── pyproject.toml              打包与入口点配置
+└── README.md                   本文档（简体中文）
+```
+
+各层按单向依赖组织：命令行和图形界面调用管线，管线负责组合信号计算、文件读写和绘图功能；计算层不依赖文件、绘图或界面。
+
+`logs/launcher.log` 在首次出现启动异常时生成。`build/.venv/`、`build/dist*/`、`logs/`、`examples/work/` 以及运行产生的图片与数据文件均按 `.gitignore` 排除。
