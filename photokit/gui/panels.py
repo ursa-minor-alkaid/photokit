@@ -9,7 +9,7 @@
 
 左栏按「输入 → 分析参数 → 输出」三段分开，输入与输出不再混在同一个
 面板里。输入可以是一次选多个文件、一个文件夹，或两者的混合；输出路径
-留空时按基准目录自动命名，基准目录优先沿用上次运行的输出位置。
+留空时按基准目录自动命名，基准目录优先取数据所在目录，其次沿用上次运行的输出位置。
 
 参数全部直接暴露在表单上，绘图样式不出现在界面里。实际计算交给
 `TaskRunner` 在工作线程中完成，面板只负责收集参数与展示结果。
@@ -1072,14 +1072,16 @@ class Stage1Panel(PipelinePanel):
         self._update_output_placeholders()
 
     def _output_base_dir(self) -> Path | None:
-        """输出基准目录：上次输出目录优先，其次首个输入所在目录。"""
+        """输出基准目录：数据目录优先，其次上次输出目录。"""
+        files = self._input_selector.files()
+        if files and files[0].parent.is_dir():
+            return files[0].parent
         remembered = self._settings.value(
             f"{self.SETTINGS_PREFIX}/last_output_dir", "", type=str
         )
         if remembered and Path(remembered).is_dir():
             return Path(remembered)
-        files = self._input_selector.files()
-        return files[0].parent if files else None
+        return None
 
     def _update_output_placeholders(self) -> None:
         base = self._output_base_dir()
@@ -1481,6 +1483,7 @@ class Stage2Panel(PipelinePanel):
             "关闭后只标注 AUC；平均值、峰值是否显示由「分析参数」控制"
         )
         panel.add_widget(self._annotate_check)
+        self._annotate_check.toggled.connect(self._on_annotation_toggled)
 
     # ---- 交互 ----
     def set_mat_file(self, path: str | Path) -> None:
@@ -1502,15 +1505,17 @@ class Stage2Panel(PipelinePanel):
         self._update_output_placeholders()
 
     def _output_base_dir(self) -> Path | None:
-        """输出基准目录：上次输出目录优先，其次 MAT 所在目录。"""
+        """输出基准目录：MAT 所在目录优先，其次上次输出目录。"""
+        mat_text = self._mat_row.text().strip()
+        if mat_text:
+            parent = Path(mat_text).expanduser().parent
+            if parent.is_dir():
+                return parent
         remembered = self._settings.value(
             f"{self.SETTINGS_PREFIX}/last_output_dir", "", type=str
         )
         if remembered and Path(remembered).is_dir():
             return Path(remembered)
-        mat_text = self._mat_row.text().strip()
-        if mat_text:
-            return Path(mat_text).expanduser().parent
         return None
 
     def _update_output_placeholders(self) -> None:
@@ -1541,8 +1546,8 @@ class Stage2Panel(PipelinePanel):
         set_hint(self._figure_hint, f"留空 → {figure_default}", "hint")
 
     def _on_annotation_toggled(self) -> None:
-        """均值 / 峰值显示开关变化后按内存数据重画当前预览。"""
-        if self._result is None:
+        """标注显示开关变化后按内存数据重画当前预览。"""
+        if self._runner.busy or self._result is None:
             return
         index = self._preview_combo.currentIndex()
         if index >= 0:
@@ -1607,16 +1612,20 @@ class Stage2Panel(PipelinePanel):
         if figure_path is None:
             figure_path = base / AUC_FIGURE_DIR
 
-        # 图片名取自 MAT 中记录的文件名；目录不存在时无需读取 MAT。
-        figure_files = (
-            [
+        # 图片名取自 MAT 中记录的文件名；优先复用输入清单后台已读缓存，
+        # 未命中时才同步读取，避免运行前在主线程重复读 MAT。
+        if figure_path.is_dir():
+            filenames = self._mat_records.cached_filenames(mat_path)
+            if filenames is None:
+                filenames = load_session_filenames(mat_path)
+                self._mat_records.remember_filenames(mat_path, filenames)
+            figure_files = [
                 figure_path / f"{auc_figure_stem(name)}.{fmt}"
-                for name in load_session_filenames(mat_path)
+                for name in filenames
                 for fmt in formats
             ]
-            if figure_path.is_dir()
-            else []
-        )
+        else:
+            figure_files = []
         if not self._ask_overwrite([excel_path], figure_files):
             return None
 
@@ -1666,9 +1675,7 @@ class Stage2Panel(PipelinePanel):
                 data["dff"][index],
                 self._result.get("segments") or list(DEFAULT_SEGMENTS),
                 peak_threshold=self._result.get("peak_threshold"),
-                annotate_metrics=bool(
-                    self._result.get("annotate_metrics", DEFAULT_ANNOTATE_METRICS)
-                ),
+                annotate_metrics=self._annotate_check.isChecked(),
                 show_mean=self._show_mean_check.isChecked(),
                 show_peak=self._show_peak_check.isChecked(),
                 curve_colors={

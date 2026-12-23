@@ -42,7 +42,6 @@ from photokit.models import Segment, Stage2Result
 from photokit.plotting.auc import plot_auc_figure
 from photokit.plotting.style import apply_style
 from photokit.processing.auc import compute_stats_row
-from photokit.ui.dialogs import ask_mat_file
 from photokit.ui.reporting import ConsoleReporter, ProgressReporter
 from photokit.utils.colors import (
     normalize_color_list,
@@ -147,7 +146,7 @@ def run_stage2(
     """执行第二段分析。
 
     Args:
-        mat_file: 第一段生成的 MAT；None 时弹出选择窗口。
+        mat_file: 第一段生成的 MAT；必填，None 或空字符串时抛出 ValueError。
         segments: 时间段列表（秒），None 时使用默认三段。
         names: 段名列表，None 时按时间窗自动命名；段名即 Excel 列头。
         excel_path: Excel 输出路径；None 时放在 MAT 同目录。
@@ -167,24 +166,21 @@ def run_stage2(
         fill_colors: 各段面积填充色，段数超过长度时循环取色；None 表示
             默认色板。
         reporter: 进度汇报实现，None 时输出到终端。
-        cancel_event: 取消信号；置位后在下一个文件前停止。
+        cancel_event: 取消信号；置位后在下一个检查点（每个文件开始前 /
+            统计后绘图前 / 写 Excel 前）停止。
 
     Returns:
-        含 Excel、图片、各指标矩阵与内存数据的字典；用户取消时只含
-        {"cancelled": True}。
+        含 Excel、图片、各指标矩阵与内存数据的字典；用户取消时
+        ``cancelled`` 为 True，各指标矩阵与文件名按已完成文件截断。
 
     Raises:
+        ValueError: 缺少 mat_file，或时间段、段名或图片格式不合法。
         FileNotFoundError: MAT 文件不存在。
-        ValueError: 时间段、段名或图片格式不合法。
     """
     reporter = reporter or ConsoleReporter()
 
-    if mat_file is None:
-        selected = ask_mat_file(Path.cwd())
-        if selected is None:
-            reporter.info("已取消。")
-            return {"cancelled": True}
-        mat_file = selected
+    if mat_file is None or str(mat_file).strip() == "":
+        raise ValueError("缺少输入：必须提供 mat_file（第一段生成的 MAT 文件路径）")
 
     mat_path = Path(mat_file)
     if not mat_path.is_file():
@@ -236,6 +232,7 @@ def run_stage2(
             "统计各时间段内高度不低于该值的局部极大值"
         )
 
+    processed = 0
     for index in range(count_files):
         # 只中止尚未处理的文件；已生成的图片和各指标会进入最终结果。
         if cancel_event is not None and cancel_event.is_set():
@@ -251,6 +248,14 @@ def run_stage2(
             )
 
         reporter.progress(index + 1, count_files, f"分析中: {index + 1}/{count_files}")
+        stats = compute_stats_row(
+            time_seconds, dff, segments_list, peak_threshold
+        )
+        # 取消检查放在 compute_stats_row 之后、plot_auc_figure 与写盘之前：
+        # 此时当前文件尚未产生图片或结果行，取消不会留下半条数据或孤儿图。
+        if cancel_event is not None and cancel_event.is_set():
+            cancelled = True
+            break
         auc_values, saved = plot_auc_figure(
             filename=filename,
             time_seconds=time_seconds,
@@ -266,24 +271,25 @@ def run_stage2(
             metric_colors=resolved_metrics,
             fill_colors=resolved_fills,
         )
-        stats = compute_stats_row(
-            time_seconds, dff, segments_list, peak_threshold
-        )
         auc_matrix[index, :] = auc_values
         mean_matrix[index, :] = stats["mean"]
         peak_matrix[index, :] = stats["peak"]
         if count_matrix is not None:
             count_matrix[index, :] = stats["peak_count"]
         saved_figures.extend(saved)
+        processed = index + 1
 
+    # 写 Excel 之前再次检查取消；此时已完成文件的行全部保留。
+    if cancel_event is not None and cancel_event.is_set():
+        cancelled = True
     if cancelled:
-        # index 指向第一个未处理文件，因此前 index 行与名称需要保留。
-        auc_matrix = auc_matrix[:index, :]
-        mean_matrix = mean_matrix[:index, :]
-        peak_matrix = peak_matrix[:index, :]
+        # processed 为已完整写入矩阵的文件数，前面的行与名称全部保留。
+        auc_matrix = auc_matrix[:processed, :]
+        mean_matrix = mean_matrix[:processed, :]
+        peak_matrix = peak_matrix[:processed, :]
         if count_matrix is not None:
-            count_matrix = count_matrix[:index, :]
-        filenames = filenames[:index]
+            count_matrix = count_matrix[:processed, :]
+        filenames = filenames[:processed]
 
     # 有效参数随结果落盘，作为复现记录；读取方不依赖这些字段
     params = {

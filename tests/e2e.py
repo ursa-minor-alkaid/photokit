@@ -41,7 +41,7 @@ from photokit.config.constants import (
     PEAK_SHEET_TITLE,
 )
 from photokit.config.defaults import DEFAULT_SEGMENTS, DEFAULT_SEGMENT_NAMES
-from photokit.io.mat import load_session_mat
+from photokit.io.mat import load_session_mat, save_session_mat
 from photokit.io.ppd import read_ppd, write_ppd
 from photokit.numerics.signals import (
     count_local_maxima_above,
@@ -1278,7 +1278,7 @@ def _run_stage2_checks(workdir: Path) -> None:
                 trapezoid_integral(y[mask], t[mask] / 60.0) if has_samples else np.nan
             )
             expected_mean = float(np.mean(y[mask])) if has_samples else np.nan
-            expected_peak = float(np.max(y[mask])) if has_samples else np.nan
+            expected_peak = float(np.nanmax(y[mask])) if has_samples else np.nan
             actual = result["auc"][file_index, segment_index]
             _check(
                 np.isclose(actual, expected, rtol=0, atol=1e-10),
@@ -1417,6 +1417,57 @@ def _run_stage2_checks(workdir: Path) -> None:
     )
 
 
+def _test_nan_peak_semantics(workdir: Path) -> None:
+    """含 NaN 的段按 nanmax 取峰值，全 NaN 段在 Excel 中写为空单元格。"""
+    print("检查 NaN 峰值语义 ...")
+    time_seconds = np.arange(0.0, 60.0, 1.0)
+    dff = np.full(time_seconds.size, 0.5, dtype=float)
+    # 第一段（0-20 s）含一个 NaN 与已知最大值 4.0；第二段（20-40 s）全 NaN。
+    dff[3] = np.nan
+    dff[5] = 4.0
+    dff[20:40] = np.nan
+    # 第三段（40-60 s）为正常数据，峰值 3.5。
+
+    nan_mat = workdir / "nan_peak.mat"
+    save_session_mat(
+        nan_mat,
+        {
+            "analyzed_files": ["nan_mixed.ppd"],
+            "dff": [dff],
+            "time_axis": [time_seconds],
+            "gcamp": [np.ones_like(time_seconds)],
+            "isosbestic": [np.ones_like(time_seconds)],
+            "fitted_isos": [np.ones_like(time_seconds)],
+        },
+    )
+    result = run_stage2(
+        mat_file=nan_mat,
+        segments=[(0.0, 20.0), (20.0, 40.0), (40.0, 60.0)],
+        names=["mixed", "allnan", "clean"],
+        excel_path=workdir / "nan_peak.xlsx",
+        figure_formats=["png"],
+        figure_dir=workdir / "nan_peak_figs",
+    )
+    _check(
+        np.isclose(result["peak"][0, 0], float(np.nanmax(dff[:20])), rtol=0, atol=1e-12)
+        and np.isclose(result["peak"][0, 0], 4.0, rtol=0, atol=1e-12),
+        "含 NaN 段的峰值等于 np.nanmax 并忽略 NaN",
+    )
+    _check(
+        np.isnan(result["peak"][0, 1]),
+        "全 NaN 段的峰值保持 NaN",
+    )
+    peak_rows = _read_sheet(result["excel"], PEAK_SHEET_TITLE)
+    _check(
+        np.isclose(float(peak_rows[1][1]), 4.0, rtol=0, atol=1e-12),
+        "Excel Peak 表含 NaN 段写入 nanmax 结果",
+    )
+    _check(
+        peak_rows[1][2] is None,
+        "Excel Peak 表全 NaN 段为空单元格",
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     """依次执行全部自检，并在结束时按参数清理或保留输出目录。"""
     parser = argparse.ArgumentParser(description="光度法两段流程自检")
@@ -1448,6 +1499,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         _test_input_resolution(workdir)
         _test_multi_inputs(workdir)
         _run_stage2_checks(workdir)
+        _test_nan_peak_semantics(workdir)
         print("\n全部自检通过。")
     finally:
         if not keep:

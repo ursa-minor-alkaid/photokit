@@ -28,16 +28,29 @@ DESCRIPTION = "光纤光度法钙信号预处理与分段 AUC 分析"
 # 优先用常规安装位置：PATH 里的 pythonw 可能是别的工具自带的私有环境，
 # 跟着那个软件一起被升级或删除，快捷方式就失效了
 KNOWN_INTERPRETERS = (
-    r"D:\Non_C_Drive_Software\Anaconda\pythonw.exe",
     r"%USERPROFILE%\anaconda3\pythonw.exe",
     r"%USERPROFILE%\miniconda3\pythonw.exe",
     r"%ProgramData%\Anaconda3\pythonw.exe",
     r"%ProgramData%\miniconda3\pythonw.exe",
+    r"%LOCALAPPDATA%\Programs\Python\Python314\pythonw.exe",
     r"%LOCALAPPDATA%\Programs\Python\Python313\pythonw.exe",
     r"%LOCALAPPDATA%\Programs\Python\Python312\pythonw.exe",
     r"%LOCALAPPDATA%\Programs\Python\Python311\pythonw.exe",
     r"%LOCALAPPDATA%\Programs\Python\Python310\pythonw.exe",
+    r"%ProgramFiles%\Python314\pythonw.exe",
+    r"%ProgramFiles%\Python313\pythonw.exe",
+    r"%ProgramFiles%\Python312\pythonw.exe",
+    r"%ProgramFiles%\Python311\pythonw.exe",
+    r"%ProgramFiles%\Python310\pythonw.exe",
+    r"C:\Python314\pythonw.exe",
+    r"C:\Python313\pythonw.exe",
+    r"C:\Python312\pythonw.exe",
+    r"C:\Python311\pythonw.exe",
+    r"C:\Python310\pythonw.exe",
 )
+
+# 与启动光度分析.bat 一致：界面依赖缺一个都跑不起来，检查时一并导入
+GUI_IMPORTS = "import PySide6.QtGui, numpy, scipy, matplotlib, openpyxl"
 
 # 用环境变量传参，避免中文路径在命令行里被代码页折腾
 POWERSHELL_SCRIPT = r"""
@@ -63,10 +76,10 @@ $link.Save()
 
 
 def _can_run_gui(interpreter: Path) -> bool:
-    """确认这个解释器真的能 import PySide6。"""
+    """确认这个解释器能导入界面所需的全部依赖。"""
     try:
         result = subprocess.run(
-            [str(interpreter), "-c", "import PySide6"],
+            [str(interpreter), "-c", GUI_IMPORTS],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             timeout=30,
@@ -88,6 +101,29 @@ def find_interpreter(explicit: str | None = None) -> Path:
         candidates.append(Path(override))
     for pattern in KNOWN_INTERPRETERS:
         candidates.append(Path(os.path.expandvars(pattern)))
+    # py 启动器登记的安装，装在哪都能定位到（与 bat 的探测顺序一致）
+    for version in ("3.14", "3.13", "3.12", "3.11", "3.10"):
+        try:
+            result = subprocess.run(
+                [
+                    "py",
+                    f"-{version}",
+                    "-c",
+                    "import sys; print(sys.executable)",
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        exe = result.stdout.strip()
+        if result.returncode == 0 and exe:
+            pythonw = Path(exe.replace("python.exe", "pythonw.exe"))
+            candidates.append(pythonw)
     on_path = shutil.which("pythonw")
     if on_path:
         candidates.append(Path(on_path))

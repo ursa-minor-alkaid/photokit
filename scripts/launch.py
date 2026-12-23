@@ -44,7 +44,10 @@ def _show_message(text: str) -> None:
 
         ctypes.windll.user32.MessageBoxW(None, text, "photokit 光纤光度法钙信号分析", 0x10)
     except Exception:  # 非 Windows 或 ctypes 不可用时只能放弃提示
-        pass
+        detail = traceback.format_exc()
+        _write_log(f"提示对话框显示失败\n{text}\n{detail}")
+        if _has_console():
+            print(f"提示对话框显示失败：{text}\n{detail}", file=sys.stderr)
 
 
 def _write_log(text: str) -> Path | None:

@@ -8,6 +8,7 @@ AUC 是 dF/F 对时间的定积分，时间由秒换算为分钟，因此单位�
 
 from __future__ import annotations
 
+import warnings
 from typing import Sequence
 
 import numpy as np
@@ -32,31 +33,6 @@ def segment_mask(
 def integrate_auc(t_seconds: np.ndarray, values: np.ndarray) -> float:
     """对一段信号做梯形积分，时间由秒换算为分钟。"""
     return trapezoid_integral(values, np.asarray(t_seconds, dtype=float) / 60.0)
-
-
-def compute_auc_row(
-    time_seconds: np.ndarray,
-    dff: np.ndarray,
-    segments: Sequence[Segment],
-) -> np.ndarray:
-    """计算一只动物在各时间段的 AUC。
-
-    Args:
-        time_seconds: 时间轴，单位秒。
-        dff: 与时间轴等长的 dF/F。
-        segments: 时间窗序列。
-
-    Returns:
-        与 segments 等长的数组；某段时间窗内没有样本时对应位置为 NaN。
-    """
-    values = np.full(len(segments), np.nan, dtype=float)
-    for index, (start, end) in enumerate(segments):
-        mask = segment_mask(time_seconds, start, end)
-        if not np.any(mask):
-            # 无样本的时间窗保留 NaN，避免把缺失数据误报为面积为 0。
-            continue
-        values[index] = integrate_auc(time_seconds[mask], dff[mask])
-    return values
 
 
 def compute_stats_row(
@@ -93,7 +69,11 @@ def compute_stats_row(
             continue
         segment_values = np.asarray(dff[mask], dtype=float)
         mean_values[index] = float(nanmean(segment_values))
-        peak_values[index] = float(np.max(segment_values))
+        # 只有全 NaN 的时间窗才没有有效峰值，忽略 NaN 后取最大值；
+        # 局部抑制全 NaN 切片的 RuntimeWarning，结果保持 NaN。
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", category=RuntimeWarning)
+            peak_values[index] = float(np.nanmax(segment_values))
         if count_values is not None:
             count_values[index] = float(
                 count_local_maxima_above(segment_values, float(peak_threshold))

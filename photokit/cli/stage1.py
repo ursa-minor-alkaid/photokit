@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
 from typing import Sequence
 
 from photokit.config.defaults import (
@@ -19,6 +20,7 @@ from photokit.config.defaults import (
     FIT_METHOD_CHOICES,
 )
 from photokit.pipelines.stage1 import default_mat_name, run_stage1
+from photokit.ui.dialogs import ask_directory
 from photokit.utils.files import formats_from_choice
 
 _EPILOG = """\
@@ -128,9 +130,19 @@ def cli(argv: Sequence[str] | None = None, prog: str | None = None) -> None:
     )
 
     try:
+        input_dir = args.input_dir
+        input_files = args.input_files
+        if not input_files and (
+            input_dir is None or str(input_dir).strip() == ""
+        ):
+            selected = ask_directory(Path.cwd())
+            if selected is None:
+                print("已取消。")
+                return
+            input_dir = selected
         run_stage1(
-            input_dir=args.input_dir,
-            input_files=args.input_files,
+            input_dir=input_dir,
+            input_files=input_files,
             total_minutes=args.total_minutes,
             combine_every_n=args.combine_every_n,
             smooth_span=args.smooth_span,

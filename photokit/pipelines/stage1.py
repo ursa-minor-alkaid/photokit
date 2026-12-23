@@ -39,7 +39,6 @@ from photokit.models import SessionSignals, Stage1Result
 from photokit.plotting.preprocessing import plot_preprocessing_figure
 from photokit.plotting.style import apply_style
 from photokit.processing.preprocessing import preprocess_traces
-from photokit.ui.dialogs import ask_directory
 from photokit.ui.reporting import ConsoleReporter, ProgressReporter
 from photokit.utils.colors import normalize_color_mapping
 from photokit.utils.files import (
@@ -112,7 +111,8 @@ def run_stage1(
     """执行第一段处理。
 
     Args:
-        input_dir: 含 .ppd 文件的目录；与 input_files 可以同时给出。
+        input_dir: 含 .ppd 文件的目录；与 input_files 可以同时给出，
+            至少提供其一，否则抛出 ValueError。
         input_files: .ppd 文件或文件夹的路径序列，两者可混合。
         total_minutes: 分析时长（分钟），只截取录制开头这么长。
         combine_every_n: 降采样因子，每 n 个样本取均值。
@@ -126,14 +126,17 @@ def run_stage1(
         curve_colors: 曲线颜色，键为 ``gcamp`` / ``isosbestic`` /
             ``fitted_isos`` / ``dff`` / ``zero_line``；None 表示默认配色。
         reporter: 进度汇报实现，None 时输出到终端。
-        cancel_event: 取消信号；置位后在下一个文件前停止。
+        cancel_event: 取消信号；置位后在下一个检查点（每个文件开始前 /
+            读文件后 / 预处理后绘图前 / 写 MAT 前）停止。
 
     Returns:
         含输出路径、图片列表、内存数据与错误列表的字典；用户取消时
-        只含 {"cancelled": True}。
+        ``cancelled`` 为 True，且只包含已完成文件的结果（已写出的 MAT
+        与图片保持完整成对，不会出现半条数据或孤儿图）。
 
     Raises:
-        ValueError: 输入路径无效，或参数越界、拟合方法未知。
+        ValueError: 缺少输入（input_dir 与 input_files 均未提供）、
+            输入路径无效，或参数越界、拟合方法未知。
         FileNotFoundError: 展开输入后没有任何 .ppd 文件。
     """
     reporter = reporter or ConsoleReporter()
@@ -145,11 +148,9 @@ def run_stage1(
         sources.append(input_dir)
 
     if not sources:
-        selected = ask_directory(Path.cwd())
-        if selected is None:
-            reporter.info("已取消。")
-            return {"cancelled": True}
-        sources = [selected]
+        raise ValueError(
+            "缺少输入：必须提供 input_dir 或 input_files（至少一个 .ppd 文件或文件夹）"
+        )
 
     files = resolve_input_files(sources)
     display_names = disambiguate_names(files)
@@ -232,6 +233,10 @@ def run_stage1(
         reporter.progress(index, total, f"处理中 ({index}/{total}): {path.name}")
         try:
             ppd = read_ppd(path)
+            # 取消检查放在预处理与写盘之前，避免写出半条数据或孤儿图。
+            if cancel_event is not None and cancel_event.is_set():
+                cancelled = True
+                break
             trace = preprocess_traces(
                 ppd["time"],
                 ppd["analog_1"],
@@ -242,6 +247,9 @@ def run_stage1(
                 smooth_span=smooth_span,
                 fit_method=fit_method,
             )
+            if cancel_event is not None and cancel_event.is_set():
+                cancelled = True
+                break
 
             # 显示名已按同名规则去歧义，图片名与后续结果表直接沿用。
             signals["analyzed_files"].append(display_name)
@@ -267,6 +275,10 @@ def run_stage1(
             reporter.error(message)
             errors.append(message)
 
+    # 写盘之前再次检查取消：已完成文件的信号与图片成对完整，
+    # 仍写出这些完整结果，只把取消状态如实返回。
+    if cancel_event is not None and cancel_event.is_set():
+        cancelled = True
     # 即使取消或部分失败，也写出已成功处理的信号，供第二段继续使用。
     save_session_mat(mat_path, signals)
     reporter.info("处理完成！")

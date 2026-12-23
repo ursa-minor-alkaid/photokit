@@ -12,7 +12,6 @@ from photokit.plotting.auc import (
     PASTEL_COLORS,
     build_auc_figure,
     plot_auc_figure,
-    segment_colors,
 )
 from photokit.plotting.preprocessing import (
     build_preprocessing_figure,
@@ -29,5 +28,4 @@ __all__ = [
     "plot_auc_figure",
     "plot_preprocessing_figure",
     "save_figure",
-    "segment_colors",
 ]

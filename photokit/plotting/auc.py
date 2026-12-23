@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import warnings
 from pathlib import Path
 from typing import Mapping, Sequence
 
@@ -67,22 +68,6 @@ SEPARATOR_WIDTH = 0.8
 ZERO_LINE_WIDTH = 0.8
 X_PADDING_SECONDS = 10.0
 # ---------------------------------------------------------------------------
-
-
-def segment_colors(count: int) -> np.ndarray:
-    """返回各时间段的填充颜色，默认色板循环取色。
-
-    Args:
-        count: 时间段数量。
-
-    Returns:
-        形状为 (count, 3) 的 RGB 数组。
-    """
-    count = int(count)
-    if count <= 0:
-        return np.empty((0, 3), dtype=float)
-    repeats = (count + PASTEL_COLORS.shape[0] - 1) // PASTEL_COLORS.shape[0]
-    return np.tile(PASTEL_COLORS, (repeats, 1))[:count]
 
 
 def _renderer_for(ax):
@@ -141,7 +126,9 @@ def _segment_annotation_lines(
     if not annotate_metrics:
         return lines
 
-    peak_value = float(np.max(y_seg))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", category=RuntimeWarning)
+        peak_value = float(np.nanmax(y_seg))
     narrow = end - start < NARROW_SEGMENT_RATIO * x_span
     mean_text = f"mean={float(nanmean(y_seg)):.2f}%"
     peak_text = f"peak={peak_value:.2f}%"
@@ -217,6 +204,7 @@ def build_auc_figure(
         linewidth=FULL_LINE_WIDTH,
     )
 
+    # AUC 的唯一实现，勿在别处重复计算。
     auc_values = np.full(len(segments), np.nan, dtype=float)
     annotations: list[Text] = []
     x_span = float(segments[-1][1]) + X_PADDING_SECONDS

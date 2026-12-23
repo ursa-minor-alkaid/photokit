@@ -40,7 +40,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     # QSettings 的键由组织名与应用名组成，固定后不要再改，否则读不到上次保存的参数
     app.setOrganizationName("Photokit")
-    app.setApplicationName("photokit")
+    app.setApplicationName("CalciumImaging")
     app.setApplicationDisplayName("photokit 光纤光度法钙信号分析")
 
     # 任务栏与窗口左上角的图标，和快捷方式用的是同一张

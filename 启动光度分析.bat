@@ -1,22 +1,22 @@
 @echo off
+chcp 65001 >nul
 rem ============================================================
-rem  Ë«»÷Æô¶¯Í¼ÐÎ½çÃæ£¨²»µ¯³ö¿ØÖÆÌ¨´°¿Ú£©
-rem  ÒÀ´Î²éÕÒÒÀÀµÆëÈ«µÄ Python£¬ÕÒ²»µ½Ê±ÍË»Ø´ò°ü°æ exe
+rem  åŒå‡»å¯åŠ¨å›¾å½¢ç•Œé¢ï¼ˆä¸å¼¹å‡ºæŽ§åˆ¶å°çª—å£ï¼‰
+rem  ä¾æ¬¡æŸ¥æ‰¾ä¾èµ–é½å…¨çš„ Pythonï¼Œæ‰¾ä¸åˆ°æ—¶é€€å›žæ‰“åŒ…ç‰ˆ exe
 rem ============================================================
 setlocal
 cd /d "%~dp0"
 
 set "PYW="
 
-rem ½çÃæÒÀÀµÈ±Ò»¸ö¶¼ÅÜ²»ÆðÀ´£¬¼ì²éÊ±Ò»²¢µ¼Èë
+rem ç•Œé¢ä¾èµ–ç¼ºä¸€ä¸ªéƒ½è·‘ä¸èµ·æ¥ï¼Œæ£€æŸ¥æ—¶ä¸€å¹¶å¯¼å…¥
 set "IMPORTS=import PySide6.QtGui, numpy, scipy, matplotlib, openpyxl"
 
-rem 1) »·¾³±äÁ¿ÓÅÏÈ£¬·½±ã»»½âÊÍÆ÷»ò»»»úÆ÷
+rem 1) çŽ¯å¢ƒå˜é‡ä¼˜å…ˆï¼Œæ–¹ä¾¿æ¢è§£é‡Šå™¨æˆ–æ¢æœºå™¨
 if defined PHOTOKIT_PYTHON call :probe "%PHOTOKIT_PYTHON%"
 
-rem 2) ³£¹æ°²×°Î»ÖÃ£¨²»ÓÃ PATH ÀïµÄ£¬ÄÇ¿ÉÄÜÊÇ±ðµÄÈí¼þ×Ô´øµÄË½ÓÐ»·¾³£©
+rem 2) å¸¸è§„å®‰è£…ä½ç½®ï¼ˆä¸ç”¨ PATH é‡Œçš„ï¼Œé‚£å¯èƒ½æ˜¯åˆ«çš„è½¯ä»¶è‡ªå¸¦çš„ç§æœ‰çŽ¯å¢ƒï¼‰
 for %%P in (
-    "D:/Non_C_Drive_Software/Anaconda/pythonw.exe"
     "%USERPROFILE%/anaconda3/pythonw.exe"
     "%USERPROFILE%/miniconda3/pythonw.exe"
     "%ProgramData%/Anaconda3/pythonw.exe"
@@ -38,10 +38,10 @@ for %%P in (
     "C:/Python310/pythonw.exe"
 ) do if not defined PYW call :probe %%P
 
-rem 3) py Æô¶¯Æ÷µÇ¼ÇµÄ°²×°£¬×°ÔÚÄÄ¶¼ÄÜ¶¨Î»µ½
+rem 3) py å¯åŠ¨å™¨ç™»è®°çš„å®‰è£…ï¼Œè£…åœ¨å“ªéƒ½èƒ½å®šä½åˆ°
 for %%V in (3.14 3.13 3.12 3.11 3.10) do if not defined PYW call :probe_launcher %%V
 
-rem 4) ×îºó²ÅÓÃ PATH ÀïµÄ pythonw
+rem 4) æœ€åŽæ‰ç”¨ PATH é‡Œçš„ pythonw
 if not defined PYW (
     for %%I in (pythonw.exe) do if not defined PYW set "CAND=%%~$PATH:I"
     if defined CAND call :probe "%CAND%"
@@ -51,7 +51,7 @@ if defined PYW goto launch
 goto missing
 
 :probe
-rem Ö»ÓÐÄÜµ¼Èë½çÃæÈ«²¿ÒÀÀµµÄ½âÊÍÆ÷²ÅËã¿ÉÓÃ
+rem åªæœ‰èƒ½å¯¼å…¥ç•Œé¢å…¨éƒ¨ä¾èµ–çš„è§£é‡Šå™¨æ‰ç®—å¯ç”¨
 set "CAND=%~1"
 if not exist "%CAND%" goto :eof
 "%CAND%" -c "%IMPORTS%" >nul 2>&1
@@ -60,7 +60,7 @@ set "PYW=%CAND%"
 goto :eof
 
 :probe_launcher
-rem ÈÃ py Æô¶¯Æ÷±¨³ö¸Ã°æ±¾½âÊÍÆ÷µÄÊµ¼ÊÂ·¾¶
+rem è®© py å¯åŠ¨å™¨æŠ¥å‡ºè¯¥ç‰ˆæœ¬è§£é‡Šå™¨çš„å®žé™…è·¯å¾„
 set "CAND="
 for /f "usebackq delims=" %%E in (`py -%~1 -c "import sys; print(sys.executable)" 2^>nul`) do set "CAND=%%E"
 if not defined CAND goto :eof
@@ -73,18 +73,18 @@ start "" "%PYW%" "%~dp0scripts/launch.py"
 exit /b 0
 
 :missing
-rem Ã»ÓÐ¿ÉÓÃµÄ Python Ê±ÍË»Ø´ò°ü°æ£¬±ÜÃâ»»»úÆ÷ºóÍêÈ«´ò²»¿ª
+rem æ²¡æœ‰å¯ç”¨çš„ Python æ—¶é€€å›žæ‰“åŒ…ç‰ˆï¼Œé¿å…æ¢æœºå™¨åŽå®Œå…¨æ‰“ä¸å¼€
 if exist "%~dp0photokit-gui.exe" (
     echo.
-    echo   Ã»ÓÐÕÒµ½ÒÀÀµÆëÈ«µÄ Python£¬¸ÄÎªÆô¶¯´ò°ü°æ photokit-gui.exe
+    echo   æ²¡æœ‰æ‰¾åˆ°ä¾èµ–é½å…¨çš„ Pythonï¼Œæ”¹ä¸ºå¯åŠ¨æ‰“åŒ…ç‰ˆ photokit-gui.exe
     start "" "%~dp0photokit-gui.exe"
     exit /b 0
 )
 echo.
-echo   [Æô¶¯Ê§°Ü] Ã»ÓÐÕÒµ½×°ÓÐÍêÕûÒÀÀµµÄ Python¡£
+echo   [å¯åŠ¨å¤±è´¥] æ²¡æœ‰æ‰¾åˆ°è£…æœ‰å®Œæ•´ä¾èµ–çš„ Pythonã€‚
 echo.
-echo   ÒÀÀµ£ºnumpy  scipy  matplotlib  openpyxl  PySide6-Essentials
-echo   °²×°ºóÖØÐÂË«»÷±¾ÎÄ¼þ¼´¿É£»Ò²¿ÉÒÔÏÈÖ¸¶¨½âÊÍÆ÷ÔÙÔËÐÐ£º
+echo   ä¾èµ–ï¼šnumpy  scipy  matplotlib  openpyxl  PySide6-Essentials
+echo   å®‰è£…åŽé‡æ–°åŒå‡»æœ¬æ–‡ä»¶å³å¯ï¼›ä¹Ÿå¯ä»¥å…ˆæŒ‡å®šè§£é‡Šå™¨å†è¿è¡Œï¼š
 echo.
 echo       set PHOTOKIT_PYTHON=D:/path/to/pythonw.exe
 echo.

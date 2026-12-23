@@ -17,7 +17,6 @@ from photokit.utils.files import (
 from photokit.utils.formatting import (
     format_minutes,
     format_number,
-    format_seconds,
     format_span_name,
 )
 
@@ -26,7 +25,6 @@ __all__ = [
     "disambiguate_names",
     "format_minutes",
     "format_number",
-    "format_seconds",
     "format_span_name",
     "formats_from_choice",
     "normalize_color",

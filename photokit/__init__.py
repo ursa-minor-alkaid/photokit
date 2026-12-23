@@ -32,10 +32,9 @@ from photokit.pipelines.stage2 import run_stage2
 from photokit.ui.reporting import (
     ConsoleReporter,
     ProgressReporter,
-    SilentReporter,
 )
 
-__version__ = "0.2.1"
+__version__ = "0.2.2"
 
 __all__ = [
     "ConsoleReporter",
@@ -43,7 +42,6 @@ __all__ = [
     "ProgressReporter",
     "Segment",
     "SessionSignals",
-    "SilentReporter",
     "__version__",
     "defaults",
     "run_stage1",

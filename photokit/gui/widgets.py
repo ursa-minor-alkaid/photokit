@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import csv
 import html
+import os
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -688,6 +689,16 @@ class InputSelector(QWidget):
             set_hint(self._hint, "按清单顺序处理，结果与图片按文件名对应", "hint")
 
 
+def _same_file_path(left: Path, right: Path) -> bool:
+    """按规范化绝对路径比较两个路径（Windows 下忽略大小写）。"""
+    try:
+        left_value = str(left.resolve(strict=False))
+        right_value = str(right.resolve(strict=False))
+    except OSError:
+        left_value, right_value = str(left), str(right)
+    return os.path.normcase(left_value) == os.path.normcase(right_value)
+
+
 class MatRecordingList(QWidget):
     """MAT 录制清单：在后台线程读取名称与时长，只读展示。
 
@@ -702,6 +713,10 @@ class MatRecordingList(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._token = 0
+        self._source: Path | None = None
+        self._rows: list[tuple[str, float]] | None = None
+        self._cached_names: list[str] | None = None
+        self._loading = False
         self._loaded.connect(self._on_loaded)
         self._failed.connect(self._on_failed)
 
@@ -741,15 +756,25 @@ class MatRecordingList(QWidget):
 
     def set_path(self, path: str | Path) -> None:
         """按新路径重新读取；空串或无效路径时清空清单。"""
-        self._token += 1
         text = str(path).strip()
         if not text:
-            self._reset("选择 MAT 后在此列出其中的录制")
+            self._clear_source("选择 MAT 后在此列出其中的录制")
             return
         target = Path(text).expanduser()
         if not target.is_file():
-            self._reset("MAT 文件不存在，无法读取录制清单")
+            self._clear_source("MAT 文件不存在，无法读取录制清单")
             return
+        if (
+            self._source is not None
+            and _same_file_path(self._source, target)
+            and (self._loading or self._rows is not None)
+        ):
+            return
+        self._token += 1
+        self._source = target
+        self._rows = None
+        self._cached_names = None
+        self._loading = True
         self._table.setRowCount(0)
         self._hint.setText("正在读取 MAT…")
         token = self._token
@@ -762,8 +787,31 @@ class MatRecordingList(QWidget):
 
     def clear(self) -> None:
         """清空清单并作废进行中的读取。"""
-        self._token += 1
-        self._reset("选择 MAT 后在此列出其中的录制")
+        self._clear_source("选择 MAT 后在此列出其中的录制")
+
+    def cached_filenames(self, mat_path: str | Path) -> list[str] | None:
+        """后台已读完同一 MAT 时返回缓存文件名，否则返回 None。"""
+        if self._source is None or self._cached_names is None:
+            return None
+        text = str(mat_path).strip()
+        if not text or not _same_file_path(
+            self._source, Path(text).expanduser()
+        ):
+            return None
+        return list(self._cached_names)
+
+    def remember_filenames(
+        self, mat_path: str | Path, names: Sequence[str]
+    ) -> None:
+        """缓存同步回落读到的文件名，避免同一 MAT 被反复读取。"""
+        if self._source is None:
+            return
+        text = str(mat_path).strip()
+        if not text or not _same_file_path(
+            self._source, Path(text).expanduser()
+        ):
+            return
+        self._cached_names = [str(name) for name in names]
 
     def _load_in_thread(self, path: str, token: int) -> None:
         try:
@@ -776,6 +824,9 @@ class MatRecordingList(QWidget):
     def _on_loaded(self, token: int, rows: list) -> None:
         if token != self._token:
             return
+        self._loading = False
+        self._rows = rows
+        self._cached_names = [str(name) for name, _seconds in rows]
         shown = rows[: self.MAX_ROWS]
         self._table.setRowCount(len(shown))
         for row, (name, seconds) in enumerate(shown):
@@ -802,8 +853,19 @@ class MatRecordingList(QWidget):
     def _on_failed(self, token: int, message: str) -> None:
         if token != self._token:
             return
+        self._loading = False
+        self._rows = None
+        self._cached_names = None
         self._table.setRowCount(0)
         set_hint(self._hint, f"无法读取 MAT：{message}", "error")
+
+    def _clear_source(self, hint: str) -> None:
+        self._token += 1
+        self._source = None
+        self._rows = None
+        self._cached_names = None
+        self._loading = False
+        self._reset(hint)
 
     def _reset(self, hint: str) -> None:
         self._table.setRowCount(0)

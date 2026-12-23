@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
 from typing import Sequence
 
 from photokit.config.defaults import DEFAULT_SHOW_MEAN, DEFAULT_SHOW_PEAK
 from photokit.models import Segment
 from photokit.pipelines.stage2 import run_stage2
+from photokit.ui.dialogs import ask_mat_file
 from photokit.utils.files import formats_from_choice
 
 _EPILOG = """\
@@ -149,8 +151,15 @@ def cli(argv: Sequence[str] | None = None, prog: str | None = None) -> None:
         raise SystemExit(1) from exc
 
     try:
+        mat_file = args.mat_file
+        if mat_file is None or str(mat_file).strip() == "":
+            selected = ask_mat_file(Path.cwd())
+            if selected is None:
+                print("已取消。")
+                return
+            mat_file = selected
         run_stage2(
-            mat_file=args.mat_file,
+            mat_file=mat_file,
             segments=segments,
             names=args.name,
             excel_path=args.excel_path,

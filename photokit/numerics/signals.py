@@ -10,9 +10,7 @@
     butter_lowpass          : 巴特沃斯低通滤波系数
     zero_phase_filter       : 零相位前向反向滤波
     downsample_mean         : 按整数因子取块均值
-    default_color_cycle     : 7 色循环调色板
     nanmean                 : 忽略 NaN 的均值
-    nanstd                  : 忽略 NaN 的标准差
     trapezoid_integral      : 梯形积分
     count_local_maxima_above : 统计高度不低于阈值的局部极大值个数
 
@@ -24,7 +22,6 @@
   不补零。前缀和用于在常数时间内求每个窗口的样本和。
 - 零相位滤波先向前滤波，再反向滤波，抵消相位偏移。边界使用奇对称
   延拓，延拓长度为 3*(max(len(a),len(b))-1)。信号长度不足时直接报错。
-- nanstd 对只有一个观测值的输入返回 0，而 numpy 会返回 NaN。
 """
 
 from __future__ import annotations
@@ -163,49 +160,11 @@ def downsample_mean(x: np.ndarray, combine_every_n: int) -> np.ndarray:
         return np.nanmean(grouped, axis=1)
 
 
-def default_color_cycle(n: int) -> np.ndarray:
-    """返回 n x 3 的 RGB 循环调色板。"""
-    base = np.array(
-        [
-            [0.0000, 0.4470, 0.7410],
-            [0.8500, 0.3250, 0.0980],
-            [0.9290, 0.6940, 0.1250],
-            [0.4940, 0.1840, 0.5560],
-            [0.4660, 0.6740, 0.1880],
-            [0.3010, 0.7450, 0.9330],
-            [0.6350, 0.0780, 0.1840],
-        ],
-        dtype=float,
-    )
-    n = int(n)
-    if n <= 0:
-        return np.empty((0, 3), dtype=float)
-    repeats = (n + base.shape[0] - 1) // base.shape[0]
-    return np.tile(base, (repeats, 1))[:n]
-
-
 def nanmean(values: np.ndarray, axis: int | None = None):
     """忽略 NaN 的均值。"""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", category=RuntimeWarning)
         return np.nanmean(np.asarray(values, dtype=float), axis=axis)
-
-
-def nanstd(values: np.ndarray, axis: int | None = 0) -> np.ndarray:
-    """忽略 NaN 的标准差，按 N-1 归一化。
-
-    只有一个观测值时返回 0，而 numpy 会返回 NaN。
-    """
-    array = np.asarray(values, dtype=float)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", category=RuntimeWarning)
-        result = np.nanstd(array, axis=axis, ddof=1)
-
-    counts = np.sum(~np.isnan(array), axis=axis)
-    result = np.asarray(result, dtype=float)
-    # 单样本的样本标准差没有定义，这里按 0 处理，避免调用方得到 NaN。
-    result = np.where(counts == 1, 0.0, result)
-    return result
 
 
 def trapezoid_integral(y: np.ndarray, x: np.ndarray) -> float:

@@ -39,16 +39,3 @@ class ConsoleReporter:
 
     def error(self, message: str) -> None:
         print(message)
-
-
-class SilentReporter:
-    """不输出任何内容的实现，供批量调用或测试使用。"""
-
-    def info(self, message: str) -> None:
-        return None
-
-    def progress(self, current: int, total: int, message: str) -> None:
-        return None
-
-    def error(self, message: str) -> None:
-        return None
