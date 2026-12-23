@@ -1,12 +1,9 @@
 <h1 align="center">photokit: Fiber Photometry Calcium Signal Preprocessing and Analysis</h1>
 
-<p align="center">Current version: 0.2.2</p>
-
 <p align="center">
+  <img src="https://img.shields.io/badge/version-0.2.2-blue" alt="version">
   <img src="https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white" alt="python">
-  <img src="https://img.shields.io/badge/GUI-PySide6-41CD52?logo=qt&logoColor=white" alt="PySide6">
   <img src="https://img.shields.io/badge/analysis-numpy%20%7C%20scipy-013243?logo=numpy&logoColor=white" alt="numpy">
-  <img src="https://img.shields.io/badge/output-PNG%20%7C%20MAT%20%7C%20XLSX-brightgreen" alt="output">
   <a href="https://github.com/the-shop/mitnc/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-red.svg" alt="License: MITNC-1.0"></a>
 </p>
 
